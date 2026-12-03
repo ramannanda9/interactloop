@@ -48,7 +48,19 @@ export interface WhatIf {
   insight?: string;
 }
 
-export type View = Steps | Cards | Timeline | Tree | Compare | Chart | WhatIf;
+export interface DiagramNode extends Item { id: string }
+/** Edges are tappable items in sequence diagrams (the messages), plain lines otherwise. */
+export interface DiagramEdge { from: string; to: string; label?: string; detail?: string; more?: Answer[] }
+export interface Diagram {
+  type: "diagram";
+  title?: string;
+  kind: "flow" | "sequence" | "state";
+  direction?: "TD" | "LR";
+  nodes: DiagramNode[];
+  edges: DiagramEdge[];
+}
+
+export type View = Steps | Cards | Timeline | Tree | Compare | Chart | WhatIf | Diagram;
 
 /**
  * A turn, or an answer stored under an item. `pending` while it streams. The view is

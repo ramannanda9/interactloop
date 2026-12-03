@@ -3,6 +3,7 @@ import { useLoop } from "../loop";
 import type { Item as ItemT } from "../types";
 import { Answer } from "./Answer";
 import { CodeBlock } from "./CodeBlock";
+import { RichText } from "./RichText";
 
 /**
  * One tappable item: label row → detail (+ code) → its own little thread of answers asked
@@ -28,7 +29,9 @@ export function Item({ item, path, head, row }: { item: ItemT; path: string; hea
       </button>
       {open && (
         <div className="body">
-          <p className="detail">{item.detail}</p>
+          <p className="detail">
+            <RichText text={item.detail} />
+          </p>
           {item.code && <CodeBlock code={item.code} lang={item.lang} />}
           {more.length > 0 && (
             <div className="more">

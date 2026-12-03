@@ -49,6 +49,29 @@ WHATIF = {
     "formula": "100 * (1 + rate/100)",
     "output": {"label": "Balance", "unit": "$"},
 }
+HANDSHAKE = {
+    "type": "diagram",
+    "kind": "sequence",
+    "title": "TCP handshake",
+    "nodes": [
+        {"id": "client", "label": "Client", "detail": "Opens."},
+        {"id": "server", "label": "Server", "detail": "Listens."},
+    ],
+    "edges": [
+        {"from": "client", "to": "server", "label": "SYN", "detail": "Here is my number x."},
+        {"from": "server", "to": "client", "label": "SYN-ACK", "detail": "Got x; mine is y."},
+        {"from": "client", "to": "server", "label": "ACK", "detail": "Got y."},
+    ],
+}
+FLOW = {
+    "type": "diagram",
+    "kind": "flow",
+    "nodes": [
+        {"id": "start", "label": "Request", "detail": "Comes in."},
+        {"id": "end", "label": 'Cache "hot" [L1]', "detail": "Checked first: \\(O(1)\\)."},
+    ],
+    "edges": [{"from": "start", "to": "end", "label": "look up"}],
+}
 CARDS = {"type": "cards", "items": [{"label": "B cells", "detail": "Make antibodies."}]}
 
 
@@ -74,6 +97,11 @@ class FakeLLM:
                 await asyncio.sleep(0.005)
                 yield text[i : i + 12]
             return
+        elif "handshake" in q:
+            say = "Three messages: scores scale as \\(\\sqrt{d_k}\\), so divide.\n\n\\[ x^2 \\]"
+            view, follow = HANDSHAKE, []
+        elif "cache" in q:
+            say, view, follow = "Requests hit the cache first.", FLOW, []
         elif "temperature" in q:
             say, view, follow = "It warmed about a degree.", CHART, []
         elif "invest" in q:
@@ -285,3 +313,40 @@ def test_conversations_sidebar_fold_rename_delete_undo(page) -> None:
     assert page.locator(".turn-wrap").count() == 2
     assert page.locator(".sidebar li.on .open").inner_text() == "Vaccines"
     assert page.locator(".toast").count() == 0
+
+
+def test_diagrams_are_tappable_and_math_renders(page) -> None:
+    page.click(".sidebar .newbtn")
+    ask(page, "How does the TCP handshake work?")
+    page.wait_for_selector(".diagram .drawing svg")
+    # Math: inline and display, as native MathML (no $ involved).
+    assert page.locator(".say .math math").count() == 2
+    assert page.locator(".say .math.display").count() == 1
+
+    # Tapping a message in the drawing opens that message's item, and marks it.
+    page.locator(".diagram .messageText").nth(1).click()
+    edge = item(page, "/turns/0/view/edges/1")
+    assert edge.get_attribute("class") == "item open"
+    assert "mine is y" in edge.inner_text()
+    assert page.locator(".diagram .messageText.picked").count() == 1
+    edge.locator("> .head").click()  # and closes again
+    assert page.locator(".diagram .messageText.picked").count() == 0
+
+    # Ask about a message: it nests under that message, like any item.
+    page.locator(".diagram .messageText").first.click()
+    box = item(page, "/turns/0/view/edges/0").locator("> .body > .itemask input")
+    box.fill("Why random?")
+    box.press("Enter")
+    page.wait_for_selector(".caret")
+    done(page)
+    assert item(page, "/turns/0/view/edges/0").locator(".more-entry").count() == 1
+
+    # A flowchart whose node is literally called "end" and whose label has quotes/brackets.
+    ask(page, "How does a cache work?")
+    page.locator(".turn-wrap").nth(1).locator(".diagram .drawing svg").wait_for()
+    assert 'Cache "hot" [L1]' in page.locator(".turn-wrap").nth(1).locator(".drawing").inner_text()
+    page.locator(".turn-wrap").nth(1).locator(".drawing g.node").nth(1).click()
+    node = item(page, "/turns/1/view/nodes/1")
+    assert node.get_attribute("class") == "item open"
+    assert node.locator(".detail .math math").count() == 1
+    assert page.locator(".diagram .muted").count() == 0  # no drawing fell back to the list

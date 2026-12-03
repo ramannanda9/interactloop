@@ -4,6 +4,7 @@ import { get } from "../lib/paths";
 import { useLoop } from "../loop";
 import type { Answer as AnswerT } from "../types";
 import { CodeBlock } from "./CodeBlock";
+import { RichText } from "./RichText";
 import { View } from "./View";
 
 /**
@@ -97,16 +98,10 @@ function Code({ slot }: { slot: AnswerT }) {
 /** Blank-line separated paragraphs; a single paragraph stays one plain text run. */
 function paragraphs(text: string) {
   const paras = text.split(/\n\s*\n/);
-  if (paras.length === 1) return withInlineCode(text);
+  if (paras.length === 1) return <RichText text={text} />;
   return paras.map((p, i) => (
     <span key={i} className="para">
-      {withInlineCode(p)}
+      <RichText text={p} />
     </span>
   ));
-}
-
-/** `name` in the text renders as code; an unclosed backtick (mid-stream) stays as typed. */
-function withInlineCode(text: string) {
-  const parts = text.split(/`([^`\n]+)`/);
-  return parts.length === 1 ? text : parts.map((p, i) => (i % 2 ? <code key={i}>{p}</code> : p));
 }

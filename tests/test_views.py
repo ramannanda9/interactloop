@@ -165,3 +165,71 @@ def test_long_text_is_kept_and_only_a_runaway_is_cut_at_a_sentence() -> None:
     runaway = " ".join(["Another sentence."] * 1000)
     cut = clean_say(runaway)
     assert len(cut) <= MAX_SAY and cut.endswith("sentence.")
+
+
+SEQ = {
+    "type": "diagram",
+    "kind": "sequence",
+    "nodes": [
+        {"id": "client", "label": "Client", "detail": "Opens the connection."},
+        {"id": "server", "label": "Server", "detail": "Listens."},
+    ],
+    "edges": [
+        {"from": "client", "to": "server", "label": "SYN", "detail": "Here's my number."},
+        {"from": "server", "to": "client", "label": "SYN-ACK", "detail": "Got it; here's mine."},
+    ],
+}
+
+
+def test_diagram_views_validate_kinds_ids_and_edges() -> None:
+    v = validate_view(SEQ)
+    assert v["kind"] == "sequence" and [e["label"] for e in v["edges"]] == ["SYN", "SYN-ACK"]
+
+    flow = validate_view(
+        {
+            "type": "diagram",
+            "kind": "flow",
+            "direction": "lr",
+            "nodes": [
+                {"id": "a", "label": "Request", "detail": "Comes in."},
+                {"id": "b", "label": "Cache", "detail": "Checked first."},
+            ],
+            "edges": [{"from": "a", "to": "b", "label": "  look up  ", "detail": "dropped"}],
+        }
+    )
+    assert flow["direction"] == "LR" and flow["edges"] == [
+        {"from": "a", "to": "b", "label": "look up"}
+    ]
+
+    state = validate_view(
+        {
+            "type": "diagram",
+            "kind": "state",
+            "nodes": [{"id": "idle", "label": "Idle", "detail": "Waiting."}],
+            "edges": [{"from": "[*]", "to": "idle"}, {"from": "idle", "to": "[*]"}],
+        }
+    )
+    assert state["edges"][0] == {"from": "[*]", "to": "idle"}
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"kind": "mindmap"}, "kind must be one of"),
+        ({"edges": []}, "needs edges"),
+        (
+            {"edges": [{"from": "client", "to": "nobody", "label": "x", "detail": "y"}]},
+            "not a node id",
+        ),
+        (
+            {"edges": [{"from": "[*]", "to": "client", "label": "x", "detail": "y"}]},
+            "not a node id",
+        ),
+        ({"edges": [{"from": "client", "to": "server", "label": "SYN"}]}, "detail is required"),
+        ({"nodes": [{**SEQ["nodes"][0]}, {**SEQ["nodes"][0]}]}, "used twice"),
+        ({"nodes": [{**SEQ["nodes"][0], "id": "1; DROP"}]}, "short identifier"),
+    ],
+)
+def test_diagram_rejections_say_how_to_fix(change, message) -> None:
+    with pytest.raises(ViewError, match=message):
+        validate_view({**SEQ, **change})

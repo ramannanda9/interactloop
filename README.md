@@ -2,7 +2,8 @@
 
 Talk to an LLM without getting a wall of text back. When an answer has a shape, it comes as
 **a short line plus something you can explore**: steps to tap through, a comparison table,
-a chart, a timeline, a tree of parts, or sliders to play "what if". When talking is enough
+a chart, a timeline, a tree of parts, a diagram (flowchart, sequence of messages, state
+machine), or sliders to play "what if". Formulas render as math. When talking is enough
 (a correction, a quick fact), it's just a few sentences, and fixed code comes back with the
 changed lines marked against what it fixes. Tap any piece to open it, then ask about it in
 your own words (or just "go deeper"): the answer grows right there, under that piece. Select
@@ -33,7 +34,8 @@ Open http://127.0.0.1:8765.
 
 | Piece | What it does |
 |---|---|
-| `views.py` | The fixed view catalog — `steps`, `timeline`, `compare`, `tree`, `chart`, `whatif`, `cards` — and strict validation. The model fills a view; it never invents layout. What-if formulas are a whitelisted arithmetic expression, checked over every slider's full range. |
+| `views.py` | The fixed view catalog — `steps`, `timeline`, `compare`, `tree`, `chart`, `whatif`, `diagram`, `cards` — and strict validation. The model fills a view; it never invents layout. What-if formulas are a whitelisted arithmetic expression, checked over every slider's full range. |
+| `web/src/lib/mermaid.ts` | Diagram JSON → Mermaid source. The model never writes Mermaid; ids and escaping are ours, so diagrams can't fail to parse. Mermaid and KaTeX load only when an answer needs them. |
 | `llm/responder.py` | One call per turn. The model writes the line, a marker, then the view JSON; the line streams token by token, the view is validated, and a bad view gets one repair call (the line on screen is kept). |
 | `conversation.py` | The loop, spoken as [AG-UI](https://docs.ag-ui.com) events. Thread state is `{"turns": [...], "opened": [...]}`; a run streams `TEXT_MESSAGE_*` for the line and `STATE_DELTA` (JSON Patch) for the view. A question about an item appends to that item's own list (`/turns/0/view/items/2/more/0`), so each item is a small nested thread. Recent turns (as outlines) and the items you opened go into each prompt. |
 | `app/server.py` | `POST /api/agent` takes an AG-UI `RunAgentInput` and streams SSE. Any AG-UI client can drive it. `/api/threads` lists, reads, renames (`PATCH`) and deletes conversations; a delete can be undone (`POST …/restore`) for 60 s, then it's purged from the database. |
@@ -71,5 +73,5 @@ npm run build      # rebuild interactloop/app/static/ — commit it (CI checks i
 - [ ] Use interaction history across conversations ("you've already explored compounding")
       via the concept registry
 - [ ] Web-search grounding with sources on each item
-- [ ] More views: labeled diagram, map, flow graph with branches
+- [ ] More views: labeled picture, map, scatter/area charts, wide tables
 - [ ] Recall study vs a plain-text answer (does exploring beat reading?)

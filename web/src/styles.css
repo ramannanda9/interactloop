@@ -229,3 +229,20 @@
   .folded-say { text-align: left; color: var(--muted); white-space: nowrap; overflow: hidden;
     text-overflow: ellipsis; max-width: 100%; padding: 0; }
   .folded-say:hover { color: var(--ink); }
+
+  /* Diagrams */
+  .diagram .drawing { overflow-x: auto; margin: 0 0 10px; text-align: center; }
+  .diagram .drawing svg { max-width: 100%; height: auto; }
+  .diagram .drawing.loading { height: 160px; border-radius: 10px; background: var(--soft); }
+  .diagram.flow .drawing g.node, .diagram.state .drawing g.node, .diagram.sequence .drawing .messageText { cursor: pointer; }
+  .diagram .drawing g.node:hover :is(rect, polygon, circle, path) { stroke: var(--accent) !important; }
+  .diagram .drawing g.node.picked :is(rect, polygon, circle, path) { stroke: var(--accent) !important;
+    stroke-width: 2.5px !important; fill: var(--accent-bg) !important; }
+  .diagram .drawing .messageText:hover, .diagram .drawing .messageText.picked { fill: var(--accent) !important;
+    font-weight: 700; }
+  .muted { color: var(--muted); }
+
+  /* Math (native MathML from KaTeX) */
+  .math math { font-size: 1.05em; }
+  .math.display { display: block; text-align: center; margin: .4em 0; overflow-x: auto; }
+  .math.pending { font-family: ui-monospace, Menlo, monospace; font-size: .85em; color: var(--muted); }

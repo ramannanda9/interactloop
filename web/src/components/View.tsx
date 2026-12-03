@@ -4,6 +4,7 @@ import { Compare } from "../views/Compare";
 import { Tree } from "../views/Tree";
 import { Chart } from "../views/Chart";
 import { WhatIf } from "../views/WhatIf";
+import { Diagram } from "../views/Diagram";
 
 export function View({ view, path }: { view: ViewT; path: string }) {
   return (
@@ -28,6 +29,8 @@ function Body({ view, path }: { view: ViewT; path: string }) {
       return <Chart view={view} path={path} />;
     case "whatif":
       return <WhatIf view={view} path={path} />;
+    case "diagram":
+      return <Diagram view={view} path={path} />;
     default:
       return <Cards view={view} path={path} />;
   }

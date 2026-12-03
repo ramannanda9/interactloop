@@ -17,7 +17,8 @@ import math
 import re
 from typing import Any
 
-VIEW_TYPES = ("steps", "timeline", "compare", "tree", "chart", "whatif", "cards")
+VIEW_TYPES = ("steps", "timeline", "compare", "tree", "chart", "whatif", "diagram", "cards")
+DIAGRAM_KINDS = ("flow", "sequence", "state")
 
 MAX_LABEL = 60
 MAX_DETAIL = 320
@@ -28,6 +29,9 @@ MAX_SERIES = 3  # categorical palette validates all-pairs for 3 slots
 MAX_POINTS = 60
 MAX_CODE_LINES = 40
 MAX_CODE_CHARS = 2400
+MAX_NODES = 12
+MAX_EDGES = 16
+STATE_ENDS = "[*]"  # a state diagram's start/end marker, allowed as an edge's from/to
 
 
 class ViewError(ValueError):
@@ -89,12 +93,14 @@ def clean_say(text: str) -> str:
 # ── per-type validators ───────────────────────────────────────────────────────
 
 
-def _items(view: dict, key: str = "items", *, extra=None, nested: bool = False) -> list[dict]:
+def _items(
+    view: dict, key: str = "items", *, extra=None, nested: bool = False, limit: int = MAX_ITEMS
+) -> list[dict]:
     raw = view.get(key)
     if not isinstance(raw, list) or not raw:
         raise ViewError(f"view.{key} must be a non-empty list")
-    if len(raw) > MAX_ITEMS:
-        raise ViewError(f"view.{key} has {len(raw)} entries; use at most {MAX_ITEMS}")
+    if len(raw) > limit:
+        raise ViewError(f"view.{key} has {len(raw)} entries; use at most {limit}")
     out = []
     for i, it in enumerate(raw):
         where = f"{key}[{i}]"
@@ -249,6 +255,54 @@ def _whatif(view: dict) -> dict:
     }
 
 
+def _diagram(view: dict) -> dict:
+    """Nodes and edges only; the client writes the Mermaid source, so a diagram can't fail
+    to parse. Flow and state diagrams are explored by their nodes, sequence diagrams by
+    their messages (edges), so those need a detail each."""
+    kind = str(view.get("kind", "")).strip().lower()
+    if kind not in DIAGRAM_KINDS:
+        raise ViewError(f"view.kind must be one of {', '.join(DIAGRAM_KINDS)}; got {kind!r}")
+    ids: set[str] = set()
+
+    def node_id(it: dict, where: str) -> dict:
+        nid = str(it.get("id", "")).strip()
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,29}", nid):
+            raise ViewError(f"{where}.id must be a short identifier (letters, digits, _)")
+        if nid in ids:
+            raise ViewError(f"{where}.id {nid!r} is used twice")
+        ids.add(nid)
+        return {"id": nid}
+
+    nodes = _items(view, "nodes", extra=node_id, limit=MAX_NODES)
+    raw = view.get("edges") or []
+    if not isinstance(raw, list) or len(raw) > MAX_EDGES:
+        raise ViewError(f"view.edges must be a list of at most {MAX_EDGES}")
+    if kind == "sequence" and not raw:
+        raise ViewError("a sequence diagram needs edges: the messages, in order")
+    ends = {STATE_ENDS} if kind == "state" else set()
+    edges = []
+    for i, e in enumerate(raw):
+        where = f"edges[{i}]"
+        if not isinstance(e, dict):
+            raise ViewError(f"{where} must be an object")
+        edge: dict[str, Any] = {}
+        for end in ("from", "to"):
+            ref = str(e.get(end, "")).strip()
+            if ref not in ids | ends:
+                raise ViewError(f"{where}.{end} {ref!r} is not a node id")
+            edge[end] = ref
+        if kind == "sequence":  # messages are what you tap in a sequence diagram
+            edge["label"] = _text(e.get("label"), f"{where}.label", MAX_LABEL)
+            edge["detail"] = _text(e.get("detail"), f"{where}.detail", MAX_DETAIL)
+        elif e.get("label"):
+            edge["label"] = _text(e["label"], f"{where}.label", 40)
+        edges.append(edge)
+    out: dict[str, Any] = {"kind": kind, "nodes": nodes, "edges": edges}
+    if kind == "flow":
+        out["direction"] = "LR" if str(view.get("direction", "")).upper() == "LR" else "TD"
+    return out
+
+
 _VALIDATORS = {
     "steps": _steps,
     "timeline": _timeline,
@@ -256,6 +310,7 @@ _VALIDATORS = {
     "tree": _tree,
     "chart": _chart,
     "whatif": _whatif,
+    "diagram": _diagram,
     "cards": _cards,
 }
 

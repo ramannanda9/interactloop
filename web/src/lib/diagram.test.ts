@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { splitMath } from "./math";
+import { esc, nodeIndex, toMermaid } from "./mermaid";
+import type { Diagram } from "../types";
+
+const node = (id: string, label: string) => ({ id, label, detail: "d" });
+
+describe("toMermaid", () => {
+  it("writes flowcharts with our own ids, so a node called end can't break it", () => {
+    const v: Diagram = {
+      type: "diagram",
+      kind: "flow",
+      direction: "LR",
+      nodes: [node("start", "Request"), node("end", 'Cache "hot" [L1]')],
+      edges: [{ from: "start", to: "end", label: "a|b" }],
+    };
+    expect(toMermaid(v)).toBe(
+      ["flowchart LR", '  n0["Request"]', '  n1["Cache #34;hot#34; #91;L1#93;"]', '  n0 -->|"a#124;b"| n1'].join("\n"),
+    );
+  });
+  it("writes sequences with numbered messages and states with start/end", () => {
+    const seq: Diagram = {
+      type: "diagram",
+      kind: "sequence",
+      nodes: [node("c", "Client"), node("s", "Server")],
+      edges: [{ from: "c", to: "s", label: "SYN; seq=x", detail: "d" }],
+    };
+    expect(toMermaid(seq)).toContain("  n0->>n1: SYN#59; seq=x");
+    expect(toMermaid(seq)).toContain("autonumber");
+    const st: Diagram = {
+      type: "diagram",
+      kind: "state",
+      nodes: [node("idle", "Idle")],
+      edges: [{ from: "[*]", to: "idle" }, { from: "idle", to: "[*]", label: "stop" }],
+    };
+    expect(toMermaid(st)).toBe(
+      ["stateDiagram-v2", '  state "Idle" as n0', "  [*] --> n0", "  n0 --> [*] : stop"].join("\n"),
+    );
+  });
+  it("escapes everything Mermaid could read as syntax", () => {
+    expect(esc("a:b (c) {d} <e> #f\\g\n h")).not.toMatch(/[:(){}<>\\\n]|#f/);
+  });
+  it("maps rendered elements back to nodes", () => {
+    const el = (id: string) => ({ id, getAttribute: () => null }) as unknown as Element;
+    expect(nodeIndex(el("flowchart-n3-12"))).toBe(3);
+    expect(nodeIndex(el("state-n0-4"))).toBe(0);
+    expect(nodeIndex(el("something-else"))).toBeNull();
+  });
+});
+
+describe("splitMath", () => {
+  it("finds inline and display math, never dollars", () => {
+    expect(splitMath("Scale by \\(\\sqrt{d_k}\\) costs $5:\\[ a^2 \\]")).toEqual([
+      { text: "Scale by " },
+      { tex: "\\sqrt{d_k}", display: false },
+      { text: " costs $5:" },
+      { tex: "a^2", display: true },
+    ]);
+    expect(splitMath("no math, $3 and \\( unclosed")).toEqual([{ text: "no math, $3 and \\( unclosed" }]);
+  });
+});

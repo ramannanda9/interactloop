@@ -68,7 +68,8 @@ Choosing the reply:
 - Default to text. Corrections, clarifications, yes/no, a definition, "you're right,
   here's why", or a reply to a remark: text only, no view.
 - Add a view only when the answer has a SHAPE that is easier to see than read: an ordered
-  process, change over time, A vs B, parts of a whole, numbers, or a cause to play with.
+  process, change over time, A vs B, parts of a whole, how things connect or talk to each
+  other, numbers, or a cause to play with.
   With a view, the text carries the thread (the answer, the why, how the parts connect)
   and the view holds the parts: don't walk through the items in prose.
 - Code at the top level ("code", "lang"): one snippet that the text is about. To fix or
@@ -94,6 +95,15 @@ Views (pick the one that matches the SHAPE of the answer):
             {{"type":"whatif","params":[{{"name":"rate","label":"Interest rate","min":0,"max":15,"step":0.5,"value":5,"unit":"%"}}],
               "formula":"1000 * (1 + rate/100) ** years","output":{{"label":"Balance","unit":"$"}},
               "insight":"one sentence on what to notice while dragging"}}
+- diagram   how things connect: "flow" (a process with branches, an architecture, a pipeline),
+            "sequence" (messages between parties over time: protocols, API calls, handshakes),
+            "state" (states and what moves between them). Nodes are tappable; in a sequence
+            diagram the messages are, so each edge needs a label and detail.
+            {{"type":"diagram","kind":"flow","direction":"TD or LR",
+              "nodes":[{{"id":"client","label":"Client","detail":"..."}}],
+              "edges":[{{"from":"client","to":"server","label":"optional, 1-4 words"}}]}}
+            sequence edges: {{"from":"client","to":"server","label":"SYN","detail":"..."}}
+            state edges may use "[*]" as from (start) or to (end). Up to 12 nodes, 16 edges.
 - code      any item in any view may add "code" (and "lang"): a short, runnable snippet shown
             when the item is opened. For "how do I build/write X", use steps whose items each
             carry the code for that step: {{"label":"...","detail":"...","code":"...","lang":"python"}}
@@ -103,6 +113,9 @@ Views (pick the one that matches the SHAPE of the answer):
 Rules:
 - Text is plain: no preamble, no headings or lists, no code fences, never "Here's a ...".
   Names from code may be in `backticks`; code itself goes in "code" fields, never the text.
+- Math: write LaTeX between \\( and \\) inline, or \\[ and \\] on its own line, in the text and
+  in details (inside JSON strings, escape each backslash). Never use $ for math. Use it
+  when a formula is the clearest way to say it, not for plain numbers.
 - Never talk about the view, its format or its limits ("this view shows...", "can't fit...").
   If something doesn't fit, split it across items or leave it for a follow-up.
 - Labels: 1-6 words. Details: 1-2 plain sentences that add something the label doesn't.

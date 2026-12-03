@@ -400,3 +400,27 @@ def test_http_rename_delete_restore(store) -> None:
     now[0] += 3600
     assert client.post("/api/threads/web/restore").status_code == 404
     assert client.delete("/api/threads/web").status_code == 404
+
+
+def test_diagram_nodes_and_sequence_messages_are_tappable(store) -> None:
+    seq = {
+        "view": {
+            "type": "diagram",
+            "kind": "sequence",
+            "nodes": [
+                {"id": "c", "label": "Client", "detail": "Starts."},
+                {"id": "s", "label": "Server", "detail": "Answers."},
+            ],
+            "edges": [{"from": "c", "to": "s", "label": "SYN", "detail": "Hello."}],
+        },
+        "followups": [],
+    }
+    llm = StreamingLLM(reply("Three messages.", seq), reply("Random numbers.", DEEPER))
+    convo = Conversation(store, HarnessResponder(llm))
+    collect(convo, run_input())
+    events = collect(convo, run_input(action="deeper", path="/turns/0/view/edges/0"))
+    assert types(events)[-1] == "RUN_FINISHED"
+    payload = json.loads(llm.calls[1]["messages"][0]["content"])
+    assert payload["DEEPER"]["item"] == "SYN"
+    assert payload["DEEPER"]["inside"]["messages"] == ["SYN"]
+    assert store.get("t1")["turns"][0]["view"]["edges"][0]["more"][0]["say"] == "Random numbers."
