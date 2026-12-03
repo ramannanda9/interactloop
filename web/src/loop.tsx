@@ -5,7 +5,7 @@
 import { HttpAgent } from "@ag-ui/client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { explored } from "./lib/paths";
-import { emptyState, type ThreadState } from "./types";
+import { emptyState, type ThreadState, type WebInfo } from "./types";
 
 export interface ThreadInfo {
   id: string;
@@ -23,7 +23,10 @@ export interface Loop {
   busy: boolean;
   canAnswer: boolean;
   llm: string | null;
-  webSearch: boolean;
+  /** Whether this conversation may look things up (search, read links), and what it can use. */
+  web: WebInfo;
+  webOn: boolean;
+  toggleWeb(): void;
   error: string | null;
   /** The slot whose line is streaming in, and the text so far. */
   streaming: { path: string; text: string } | null;
@@ -69,10 +72,13 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [streaming, setStreaming] = useState<Loop["streaming"]>(null);
-  const [info, setInfo] = useState<{ llm: string | null; can_answer: boolean; web_search?: boolean }>({
+  const [info, setInfo] = useState<{ llm: string | null; can_answer: boolean; web?: WebInfo }>({
     llm: null,
     can_answer: true,
   });
+  const [webOff, setWebOff] = useState<Set<string>>(
+    () => new Set(JSON.parse(localStorage.getItem("il-web-off") || "[]") as string[]),
+  );
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [drafts, setDrafts] = useState<Map<string, string>>(new Map());
   const [tables, setTables] = useState<Set<string>>(new Set());
@@ -133,7 +139,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
       openedSinceRun.current.clear();
       try {
         await agent.runAgent(
-          { runId: uid(), forwardedProps: { ...props, opened } },
+          { runId: uid(), forwardedProps: { ...props, opened, web: !webOff.has(threadId) } },
           {
             onStateChanged: ({ state: s }) => setState(s as ThreadState),
             onStateDeltaEvent: ({ event }) => {
@@ -153,7 +159,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
         setBusy(false);
       }
     },
-    [agent, busy],
+    [agent, busy, webOff, threadId],
   );
 
   const reloadThread = useCallback(() => {
@@ -173,7 +179,16 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
     busy,
     canAnswer: info.can_answer,
     llm: info.llm,
-    webSearch: !!info.web_search,
+    web: info.web ?? { builtin: false, sources: [], fetch: false },
+    webOn: !webOff.has(threadId),
+    toggleWeb: () =>
+      setWebOff((w) => {
+        const n = new Set(w);
+        if (n.has(threadId)) n.delete(threadId);
+        else n.add(threadId);
+        localStorage.setItem("il-web-off", JSON.stringify([...n]));
+        return n;
+      }),
     error,
     streaming,
 

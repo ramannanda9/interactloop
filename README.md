@@ -30,12 +30,70 @@ interactloop serve --provider claude-code   # or anthropic | openai | openai-cod
 
 Open http://127.0.0.1:8765.
 
-**Web search.** With an Anthropic model (`anthropic` or `claude-code`) and agent-harness
-0.15 or later, the model can search the web when a question needs current information
-(news, prices, "this week"). The page shows what it's searching for, and every
-search-backed answer lists the sources its text cited. Each search is billed by
-Anthropic, and an answer can run up to 3 of them. Turn it off with
-`--no-web-search`. The model is always told today's date.
+### Looking things up
+
+Answers can use the web, with every source shown and every `[n]` in the text linking to it.
+Nothing leaves your machine for this unless one of these applies:
+
+- **Links you paste are read.** The page is fetched (http/https only, size-capped) and
+  given to the model. No key needed.
+- **The model's own search** is used when it has one: Anthropic models (`anthropic`,
+  `claude-code`) with agent-harness 0.15 or later. Billed by Anthropic per search.
+- **Search sources you configure** are used by any other model. One small call decides
+  whether a question needs a search and what to search for; the results are numbered for
+  the answer, and only numbers that match a real result are kept, so links are never
+  invented. A source that fails or times out is reported to the model, not to you as an error.
+
+With no config file, there are no search sources: only pasted links and the model's own
+search. Add sources in `~/.interactloop/config.toml`:
+
+```toml
+[search]
+mode = "auto"         # auto: search when a question needs it | off
+builtin = true        # the model's own search, when it has one
+max_searches = 3      # per answer
+fetch = true          # read pasted links
+cache_minutes = 60    # reuse a search's results this long, kept in the app's SQLite file (0: never)
+
+[[search.sources]]    # any MCP server with a search tool (pip install -e ".[search]")
+name = "linkup"
+when = "fallback"     # paid: only when no free source fits, or the one picked finds nothing
+mcp = "https://mcp.linkup.so/mcp"            # an https:// URL, or a command to run
+headers = { Authorization = "Bearer $LINKUP_API_KEY" }
+tool = "linkup-search"
+
+[[search.sources]]    # built in, free, no key: wikipedia | hackernews | stackexchange | arxiv | gdelt
+name = "wikipedia"
+kind = "wikipedia"
+
+[[search.sources]]
+name = "hackernews"
+kind = "hackernews"
+```
+
+`gdelt` (worldwide news, free) is available but slow: about 10 seconds per search, and
+rate-limited. Without it, news questions go to your `fallback` source.
+
+Searching is done by a **search agent** on a small model (`model = "auto"`: Haiku 5.5 with
+Anthropic providers; set `model` under `[search]` to any `"<provider>:<model>"` for others,
+or `"same"`). It decides whether a question needs a search at all (most don't), sends each
+query to the source that fits, reads the results and pages, and hands the answering model
+short facts with their source numbers instead of the raw text. If something is missing it
+searches once more, within `max_searches`. Configured sources are used instead of the
+model's own search.
+
+The search agent sends each query to the source that fits it (news, background, tech,
+programming, papers); `when = "fallback"` sources are used only for anything else, or when
+the free source picked finds nothing. MCP sources can say what they're for with `about`.
+
+Keys never go in the file: `$NAME` in `headers`, `env` or the command is read from the
+environment at startup, and a source whose variable isn't set is skipped with a note.
+
+- `--search-source NAME` uses only that source for one run (repeatable).
+- `--no-web-search` turns all of it off, link reading included.
+- The **Web** button by the input turns it off for one conversation.
+
+The model is always told today's date.
 
 ## How it works
 
@@ -80,6 +138,5 @@ npm run build      # rebuild interactloop/app/static/ — commit it (CI checks i
 - [ ] Use interaction history across conversations ("you've already explored compounding")
       via the concept registry
 - [ ] Per-item sources (citations are kept per answer today)
-- [ ] Web search for OpenAI providers
 - [ ] More views: labeled picture, map, scatter/area charts, wide tables
 - [ ] Recall study vs a plain-text answer (does exploring beat reading?)

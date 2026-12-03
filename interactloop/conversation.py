@@ -58,7 +58,9 @@ _ITEM_LISTS = {"items", "rows", "children", "notes", "nodes", "edges"}
 
 
 class Responder(Protocol):
-    def respond(self, payload: dict[str, Any]) -> AsyncIterator[tuple[str, Any]]: ...
+    def respond(
+        self, payload: dict[str, Any], web: bool = True
+    ) -> AsyncIterator[tuple[str, Any]]: ...
 
 
 class RunError(ValueError):
@@ -187,13 +189,14 @@ class Conversation:
                 type=EventType.TEXT_MESSAGE_START, message_id=message_id, role="assistant"
             )
             answer = None
-            async for kind, value in self.responder.respond(payload):
+            web = props.get("web") is not False  # the conversation's web toggle
+            async for kind, value in self.responder.respond(payload, web=web):
                 if kind == "say":
                     yield TextMessageContentEvent(
                         type=EventType.TEXT_MESSAGE_CONTENT, message_id=message_id, delta=value
                     )
-                elif kind == "search":  # shown on the pending slot while the search runs
-                    yield _delta("add", f"{slot}/searching", value)
+                elif kind == "status":  # "Searching the web for …" on the pending slot
+                    yield _delta("add", f"{slot}/status", value)
                 else:
                     answer = value
             yield TextMessageEndEvent(type=EventType.TEXT_MESSAGE_END, message_id=message_id)

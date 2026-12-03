@@ -36,3 +36,28 @@
 - **Rule:** Don't legislate length with counts. State the principle (answer first, as long as
   needed, no padding, don't narrate the view) and let the question set the length. Hard
   caps are safety bounds only, and they cut at a sentence, never mid-word.
+
+## 2026-12-03 — Built web search around one provider's feature
+- **Mistake:** Went straight to Anthropic's server-side search and a harness change, without
+  listing what the harness already offers (MCP tools, http_fetch, a text-based tool loop) or
+  asking which providers must work. Result: search only for Anthropic, and a proposed
+  fallback that needed one vendor's API key (Brave).
+- **Rule:** For any capability, start from "works with every model the harness can drive";
+  a provider-native feature is an optimization layered on top, never the foundation.
+- **Rule:** Before extending a dependency, list what it already does and put those options
+  in front of the user with trade-offs.
+- **Rule:** Defaults must not require a specific vendor account; make sources pluggable
+  (MCP) and say plainly when a keyless default is fragile.
+
+## 2026-12-03 — Defaults and precedence still favored one provider
+- **Mistake:** After making search sources pluggable, I still (a) let Anthropic's built-in
+  search take priority over sources the user had configured, so Linkup would never have run
+  on `claude-code`, and (b) described the cheaper search model as "Haiku" before the setting
+  could name a model on any provider. The user had to ask "only for anthropic? make it generic".
+- **Rule:** What the user configured beats what a provider offers by default. Check every
+  precedence rule against "would the user's explicit choice actually run?"
+- **Rule:** A model choice is always `provider:model` (or "same"); provider-specific
+  defaults are only a convenience for "auto", and never guessed for providers whose model
+  names I can't verify.
+- **Rule:** When a real-model check "finds nothing", suspect the check script before the app
+  (a swallowed error looked like "no search needed").

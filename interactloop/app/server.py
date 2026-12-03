@@ -5,6 +5,7 @@ The page is the React app in web/, built into ./static (npm run build in web/)."
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from importlib import resources
 
@@ -23,7 +24,14 @@ class Rename(BaseModel):
 
 
 def create_app(convo: Conversation, llm_label: str | None = None, clock=time.time) -> FastAPI:
-    app = FastAPI(title="interactloop", docs_url=None, redoc_url=None)
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        searcher = getattr(convo.responder, "searcher", None)
+        if searcher is not None:  # MCP search servers are child processes
+            await searcher.close()
+
+    app = FastAPI(title="interactloop", docs_url=None, redoc_url=None, lifespan=lifespan)
     # One person, one SQLite file: one run at a time. Routes are async so every store
     # access happens on the event loop thread.
     lock = asyncio.Lock()
@@ -41,6 +49,7 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
             "llm": llm_label,
             "can_answer": convo.responder is not None,
             "web_search": bool(getattr(convo.responder, "web_search", False)),
+            "web": _describe(convo.responder),
         }
 
     @app.get("/api/threads")
@@ -84,3 +93,10 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
         )
 
     return app
+
+
+def _describe(responder) -> dict:
+    """What looking things up can do: {builtin, sources, fetch}; all off without an LLM."""
+    if responder is None or not hasattr(responder, "describe"):
+        return {"builtin": False, "sources": [], "fetch": False}
+    return responder.describe()

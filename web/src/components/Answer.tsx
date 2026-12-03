@@ -4,7 +4,7 @@ import { get } from "../lib/paths";
 import { useLoop } from "../loop";
 import type { Answer as AnswerT } from "../types";
 import { CodeBlock } from "./CodeBlock";
-import { RichText } from "./RichText";
+import { Cites, RichText } from "./RichText";
 import { View } from "./View";
 
 /**
@@ -38,7 +38,12 @@ export function Answer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [slot.pending]);
 
+  const cites = useMemo(
+    () => new Map((slot.sources ?? []).filter((s) => s.n).map((s) => [s.n!, s])),
+    [slot.sources],
+  );
   return (
+    <Cites.Provider value={cites}>
     <div className="turn">
       <p
         ref={sayRef}
@@ -49,9 +54,9 @@ export function Answer({
       </p>
       {slot.pending ? (
         <>
-          {slot.searching && (
+          {slot.status && (
             <p className="searching" role="status">
-              Searching the web for “{slot.searching}”…
+              {slot.status}
             </p>
           )}
           <div className="skeleton" />
@@ -78,6 +83,7 @@ export function Answer({
         </>
       )}
     </div>
+    </Cites.Provider>
   );
 }
 
@@ -132,6 +138,7 @@ function Sources({ slot }: { slot: AnswerT }) {
         {slot.sources!.map((s) => (
           <li key={s.url}>
             <a href={s.url} target="_blank" rel="noopener noreferrer">
+              {s.n && <span className="n">{s.n}</span>}
               <span className="host">{host(s.url)}</span>
               {s.title && s.title !== s.url && <span className="title">{s.title}</span>}
             </a>

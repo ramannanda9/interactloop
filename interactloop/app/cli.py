@@ -3,6 +3,10 @@
 interactloop serve                          # auto-detect an LLM via agent-harness
 interactloop serve --provider claude-code   # subscription OAuth
 interactloop serve --provider none          # no LLM (UI only; runs report the missing LLM)
+interactloop serve --search-source news     # only this configured search source
+interactloop serve --no-web-search          # never fetch or search anything
+
+Search sources and defaults live in ~/.interactloop/config.toml (see interactloop.settings).
 """
 
 from __future__ import annotations
@@ -13,29 +17,50 @@ import sys
 from pathlib import Path
 
 from interactloop.conversation import Conversation, ThreadStore
+from interactloop.llm.providers import PROVIDERS
+from interactloop.settings import ConfigError, SearchConfig, load_config
 
 DEFAULT_HOME = Path(os.environ.get("INTERACTLOOP_HOME", Path.home() / ".interactloop"))
 
 
 def build_conversation(
-    provider: str, model: str | None, db: str | None, web_search: bool = True
+    provider: str,
+    model: str | None,
+    db: str | None,
+    web_search: bool = True,
+    config: SearchConfig | None = None,
 ) -> tuple[Conversation, str | None]:
     responder, label = None, None
+    config = config or SearchConfig()
+    if not web_search:
+        config.mode, config.fetch = "off", False
     if provider != "none":
         from interactloop.llm import HarnessResponder, ProviderError, build_llm
+        from interactloop.search import SearchCache, WebSearch
 
         try:
             llm, label = build_llm(provider, model)
-            responder = HarnessResponder(llm, web_search=web_search)
+            search = None
+            if config.enabled and config.sources:
+                db = db or _default_db()
+                ttl = config.cache_minutes * 60
+                search = WebSearch(config, cache=SearchCache(db, ttl) if ttl else None)
+            small = search_model(config.model, label, build_llm) if config.enabled else None
+            responder = HarnessResponder(
+                llm, search=search, config=config, search_llm=small[0] if small else None
+            )
+            responder.search_model = small[1] if small else None
         except ProviderError as exc:
             if provider != "auto":
                 sys.exit(f"error: {exc}")
             print(f"note: {exc}\n      Running without an LLM.", file=sys.stderr)
 
-    if db is None:
-        DEFAULT_HOME.mkdir(parents=True, exist_ok=True)
-        db = str(DEFAULT_HOME / "interactloop.db")
-    return Conversation(ThreadStore(db), responder), label
+    return Conversation(ThreadStore(db or _default_db()), responder), label
+
+
+def _default_db() -> str:
+    DEFAULT_HOME.mkdir(parents=True, exist_ok=True)
+    return str(DEFAULT_HOME / "interactloop.db")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -51,10 +76,22 @@ def main(argv: list[str] | None = None) -> None:
     serve.add_argument("--db", default=None, help="workspace file (default ~/.interactloop)")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument(
+        "--config",
+        default=str(DEFAULT_HOME / "config.toml"),
+        help="settings file (default ~/.interactloop/config.toml; fine if missing)",
+    )
+    serve.add_argument(
+        "--search-source",
+        action="append",
+        default=None,
+        metavar="NAME",
+        help="use only this configured search source (repeatable)",
+    )
+    serve.add_argument(
         "--no-web-search",
         dest="web_search",
         action="store_false",
-        help="never search the web (on by default where the LLM supports it)",
+        help="never search the web or read links",
     )
     args = parser.parse_args(argv)
 
@@ -62,13 +99,64 @@ def main(argv: list[str] | None = None) -> None:
 
     from interactloop.app.server import create_app
 
-    convo, label = build_conversation(args.provider, args.model, args.db, args.web_search)
-    web = getattr(convo.responder, "web_search", False)
+    try:
+        config = load_config(args.config)
+    except ConfigError as exc:
+        sys.exit(f"error: {exc}")
+    if args.search_source:
+        known = {s.name for s in config.sources}
+        unknown = [n for n in args.search_source if n not in known]
+        if unknown:
+            sys.exit(
+                f"error: no search source named {', '.join(unknown)} in {args.config}"
+                f" (configured: {', '.join(sorted(known)) or 'none'})"
+            )
+        config.sources = [s for s in config.sources if s.name in args.search_source]
+    for warning in config.warnings:
+        print(f"note: {warning}", file=sys.stderr)
+
+    convo, label = build_conversation(args.provider, args.model, args.db, args.web_search, config)
     print(
-        f"interactloop → http://127.0.0.1:{args.port}  (LLM: {label or 'none'}"
-        f"{', web search on' if web else ''})"
+        f"interactloop → http://127.0.0.1:{args.port}  (LLM: {label or 'none'};"
+        f" {describe_web(convo)})"
     )
     uvicorn.run(create_app(convo, label), host="127.0.0.1", port=args.port, log_level="warning")
+
+
+# Small models we know to be good enough for planning searches and reading results.
+SMALL_MODELS = {"anthropic": "claude-haiku-5-5", "claude-code": "claude-haiku-5-5"}
+
+
+def search_model(spec: str, answer_label: str, build_llm) -> tuple[object, str] | None:
+    """The search agent's (LLM, label), or None to use the answer's. `answer_label` is
+    "provider:model" for the answering LLM."""
+    provider, _, answer_model = answer_label.partition(":")
+    if spec == "same":
+        return None
+    if spec == "auto":
+        small = SMALL_MODELS.get(provider)
+        if small is None or small == answer_model:
+            return None
+        spec = small
+    if ":" in spec and spec.split(":", 1)[0] in PROVIDERS:
+        provider, _, model = spec.partition(":")
+    else:
+        model = spec
+    if model == answer_model and provider == answer_label.partition(":")[0]:
+        return None
+    return build_llm(provider, model)
+
+
+def describe_web(convo: Conversation) -> str:
+    r = convo.responder
+    if r is None or not hasattr(r, "describe"):
+        return "no web"
+    d = r.describe()
+    parts = (["built-in search"] if d["builtin"] else []) + d["sources"]
+    search = f"search: {' + '.join(parts)}" if parts else "no web search"
+    if d["sources"] and getattr(r, "search_model", None):
+        search += f" (agent: {r.search_model})"
+    return search + (", reads links" if d["fetch"] else "")
 
 
 if __name__ == "__main__":

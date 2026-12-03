@@ -5,10 +5,17 @@ token by token while the rest is still being written. The JSON is checked agains
 catalog in `interactloop.views`; if it fails, one repair call asks for just the
 corrected JSON (the text already on screen is kept). No JSON at all is a plain answer.
 
-With web search (an LLM that reports server-tool events, see agent-harness
-`harness.llm.server_tools`), the model may search before it writes. Each search is
-reported as it starts, so the page can say what it's looking up during the pause, and
-the answer keeps the sources the text actually cited.
+Looking things up, before or while answering (each step reported as a "status" so the
+page can say what's happening during the pause):
+
+- Links pasted into the question are read (agent-harness HTTPFetch) and given to the model.
+- A model with its own search tool (agent-harness >= 0.15 reports its events) searches
+  inside the answer call; the answer keeps the sources its text cited.
+- Any other model, when search sources are configured, gets one small call that decides
+  whether to search and for what; the results are numbered for the answer, which cites
+  them as [n]. Only numbers that exist become sources, so links are never invented.
+
+All of it is off for a conversation whose web toggle is off.
 """
 
 from __future__ import annotations
@@ -16,16 +23,28 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import re
 from collections.abc import AsyncIterator
 from typing import Any
 
 from interactloop.llm.json_call import LLMOutputError, UsageMeter, complete_json, parse_json_text
-from interactloop.llm.prompts import RESPOND_SYSTEM, SEARCH_RULES, VIEW_MARKER
+from interactloop.llm.prompts import (
+    RESPOND_SYSTEM,
+    SEARCH_RULES,
+    SOURCES_RULES,
+    VIEW_MARKER,
+)
+from interactloop.llm.search_agent import Gathered, SearchAgent
+from interactloop.search import WebSearch
+from interactloop.settings import SearchConfig
 from interactloop.views import ViewError, clean_say, validate_answer
+
+log = logging.getLogger(__name__)
 
 SOURCE = "interactloop.respond"
 MAX_SOURCES = 8
+_CITE = re.compile(r"\[(\d{1,2})\]")
 WEB_SEARCH_TOOL = {"type": "web_search_20250305", "name": "web_search", "max_uses": 3}
 _DONE = object()
 FALLBACK_SAY = "Here's how it looks."
@@ -40,30 +59,79 @@ class HarnessResponder:
         meter: UsageMeter | None = None,
         max_tokens: int = 8000,
         web_search: bool = True,
+        search: WebSearch | None = None,
+        config: SearchConfig | None = None,
+        fetcher: Any = None,
+        search_llm: Any = None,
     ) -> None:
         self._llm = llm
         self._max_tokens = max_tokens
         self.meter = meter or UsageMeter()
-        # Only LLMs that report server-tool events get the search tool: without them the
-        # answer's sources couldn't be shown, and sources must be shown.
-        self.web_search = web_search and bool(getattr(llm, "SERVER_TOOL_EVENTS", False))
+        self.config = config or (search.config if search else SearchConfig())
+        allowed = web_search and self.config.enabled
+        self.searcher = search if allowed and search and search.sources else None
+        # The model's own search tool, only when its events (and so its sources) are visible,
+        # and only when no sources are configured: configured ones are the person's choice
+        # (usually cheaper), and go through the search agent on a small model.
+        self.builtin = (
+            allowed
+            and self.searcher is None
+            and self.config.builtin
+            and bool(getattr(llm, "SERVER_TOOL_EVENTS", False))
+        )
+        self.fetch = self.config.fetch
+        self.agent = SearchAgent(
+            search_llm or llm, self.searcher, self.config, fetcher, meter=self.meter
+        )
+        self.search_model = getattr(search_llm, "model", None)
 
-    async def respond(self, payload: dict[str, Any]) -> AsyncIterator[tuple[str, Any]]:
-        """Yields ("search", query)* and ("say", text_delta)* as they happen, then exactly
-        one ("answer", {say, view?, code?, followups, sources?, searches?})."""
+    @property
+    def web_search(self) -> bool:
+        return self.builtin or self.searcher is not None
+
+    def describe(self) -> dict[str, Any]:
+        """What the page shows about looking things up."""
+        return {
+            "builtin": self.builtin,
+            "sources": self.searcher.names if self.searcher else [],
+            "fetch": self.fetch,
+        }
+
+    def search_label(self) -> str | None:
+        return self.search_model
+
+    async def respond(
+        self, payload: dict[str, Any], web: bool = True
+    ) -> AsyncIterator[tuple[str, Any]]:
+        """Yields ("status", text)* and ("say", text_delta)* as they happen, then exactly
+        one ("answer", {say, view?, code?, followups, sources?, searches?}).
+        `web=False` (the conversation's web toggle is off): nothing is fetched or searched."""
+        builtin = web and self.builtin
+        got = Gathered()
+        if web and (self.fetch or self.searcher is not None):
+            async for kind, value in self.agent.run(payload, search=not builtin):
+                if kind == "status":
+                    yield "status", value
+                else:
+                    got = value
+        numbered = got.sources
+        searches = list(got.searches)
+        payload = {**payload, **got.payload()}
+        system = RESPOND_SYSTEM + (SEARCH_RULES if builtin else "")
+        system += SOURCES_RULES if numbered else ""
+
         user = json.dumps(payload, ensure_ascii=False)
         buf, emitted, marker = "", 0, -1
-        sources: dict[str, str] = {}  # url -> title, in the order the text cited them
-        searches: list[str] = []
-        async for kind, value in self._stream(user):
+        cited: dict[str, str] = {}  # built-in search: url -> title, in citation order
+        async for kind, value in self._stream(user, system, tools=builtin):
             if kind == "event":
                 if value["type"] == "tool_use" and value.get("name") == "web_search":
                     query = str((value.get("input") or {}).get("query") or "").strip()
                     if query:
                         searches.append(query)
-                        yield "search", query
-                elif value["type"] == "citation" and value["url"] not in sources:
-                    sources[value["url"]] = value.get("title") or ""
+                        yield "status", f"Searching the web for “{query}”…"
+                elif value["type"] == "citation" and value["url"] not in cited:
+                    cited[value["url"]] = value.get("title") or ""
                 continue
             delta = value
             buf += delta
@@ -95,28 +163,33 @@ class HarnessResponder:
             say = clean_say(say_text) if say_text.strip() else FALLBACK_SAY
             yield "say", say
 
+        if not view_text.strip():  # just text: a plain answer
+            answer: dict[str, Any] = {"followups": []}
+        else:
+            try:
+                answer = validate_answer(parse_json_text(view_text))
+            except (LLMOutputError, ViewError) as exc:
+                answer = await self._repair(user, view_text, exc)
+
         found: dict[str, Any] = {}
-        if sources:
+        if numbered:
+            say, found["sources"] = _numbered_sources(say, answer, numbered)
+        elif cited:
             found["sources"] = [
-                {"url": u, "title": (t or u)[:160]} for u, t in list(sources.items())[:MAX_SOURCES]
+                {"url": u, "title": (t or u)[:160]} for u, t in list(cited.items())[:MAX_SOURCES]
             ]
+        if not found.get("sources"):
+            found.pop("sources", None)
         if searches:
             found["searches"] = searches
-        if not view_text.strip():  # just text: a plain answer
-            yield "answer", {"say": say, "followups": [], **found}
-            return
-        try:
-            answer = validate_answer(parse_json_text(view_text))
-        except (LLMOutputError, ViewError) as exc:
-            answer = await self._repair(user, view_text, exc)
         yield "answer", {"say": say, **answer, **found}
 
-    async def _stream(self, user: str) -> AsyncIterator[tuple[str, Any]]:
-        """("text", delta) and ("event", server_tool_event) in arrival order. The model
-        stream runs in its own task so an event (a search starting) reaches the page
-        during the pause that follows it, not when the next text arrives."""
-        if not self.web_search:
-            async for delta in self._text_stream(user):
+    async def _stream(self, user: str, system: str, tools: bool) -> AsyncIterator[tuple[str, Any]]:
+        """("text", delta) and ("event", server_tool_event) in arrival order. With the
+        model's own search, its stream runs in a task so an event (a search starting)
+        reaches the page during the pause that follows it, not when the next text arrives."""
+        if not tools:
+            async for delta in self._text_stream(user, system):
                 yield "text", delta
             return
         queue: asyncio.Queue = asyncio.Queue()
@@ -124,7 +197,10 @@ class HarnessResponder:
         async def pump() -> None:
             try:
                 async for delta in self._text_stream(
-                    user, tools=[WEB_SEARCH_TOOL], on_event=lambda e: queue.put_nowait(("event", e))
+                    user,
+                    system,
+                    tools=[WEB_SEARCH_TOOL],
+                    on_event=lambda e: queue.put_nowait(("event", e)),
                 ):
                     queue.put_nowait(("text", delta))
                 queue.put_nowait((_DONE, None))
@@ -146,17 +222,16 @@ class HarnessResponder:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
 
-    async def _text_stream(self, user: str, **tool_kwargs: Any) -> AsyncIterator[str]:
+    async def _text_stream(self, user: str, system: str, **tool_kwargs: Any) -> AsyncIterator[str]:
         messages = [{"role": "user", "content": user}]
         stream = getattr(self._llm, "stream_complete", None)
         if stream is None:  # adapter without streaming: one big delta
             res = await self._llm.complete(
-                RESPOND_SYSTEM, messages, source=SOURCE, max_tokens=self._max_tokens
+                system, messages, source=SOURCE, max_tokens=self._max_tokens
             )
             self.meter.add(SOURCE, getattr(self._llm, "last_usage", None))
             yield res["text"] if isinstance(res, dict) else str(res)
             return
-        system = RESPOND_SYSTEM + (SEARCH_RULES if tool_kwargs else "")
         async for delta in stream(
             system, messages, source=SOURCE, max_tokens=self._max_tokens, **tool_kwargs
         ):
@@ -200,3 +275,21 @@ def _split_without_marker(buf: str) -> tuple[str, str]:
             return "", buf
         return str(data.get("say", "")), buf
     return buf[:start], buf[start:]
+
+
+def _numbered_sources(
+    say: str, answer: dict[str, Any], numbered: list[dict[str, str]]
+) -> tuple[str, list[dict[str, Any]]]:
+    """Sources = numbers the answer cites that exist, plus pages the person asked us to read.
+    A number that doesn't exist is dropped from the text instead of shown."""
+    total = len(numbered)
+    say = re.sub(
+        r" ?\[(\d{1,2})\]", lambda m: m.group(0) if 1 <= int(m.group(1)) <= total else "", say
+    )
+    elsewhere = json.dumps({k: answer.get(k) for k in ("view", "code")}, ensure_ascii=False)
+    cited = {int(n) for n in _CITE.findall(say + elsewhere) if 1 <= int(n) <= total}
+    keep = sorted(cited | {i + 1 for i, r in enumerate(numbered) if r.get("read")})
+    return say, [
+        {"n": n, "url": numbered[n - 1]["url"], "title": numbered[n - 1]["title"][:160]}
+        for n in keep
+    ]

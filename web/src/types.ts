@@ -75,10 +75,11 @@ export interface Answer {
   code?: string;
   lang?: string;
   fixes?: string;
-  /** Web search: the query running now (while pending), what was searched, what was cited. */
-  searching?: string;
+  /** While pending: what's happening ("Searching the web for …", "Reading example.com…"). */
+  status?: string;
+  /** What was searched, and the sources used; `n` matches the [n] citations in the text. */
   searches?: string[];
-  sources?: { url: string; title: string }[];
+  sources?: Source[];
   followups?: string[];
   pending?: boolean;
 }
@@ -89,3 +90,16 @@ export interface ThreadState {
 }
 
 export const emptyState = (): ThreadState => ({ turns: [], opened: [] });
+
+export interface Source {
+  url: string;
+  title: string;
+  n?: number;
+}
+
+/** What looking things up can do, from /api/info. */
+export interface WebInfo {
+  builtin: boolean;
+  sources: string[];
+  fetch: boolean;
+}

@@ -99,6 +99,12 @@ class FakeLLM:
                 await asyncio.sleep(0.005)
                 yield text[i : i + 12]
             return
+        if "SOURCES" in payload:  # a page the person linked was read
+            text = f"The bank held rates at 5% [1], and nothing else [7].\n{VIEW_MARKER}\n{{}}"
+            for i in range(0, len(text), 12):
+                await asyncio.sleep(0.005)
+                yield text[i : i + 12]
+            return
         if "deeper" in payload:
             asked = payload["DEEPER"].get("question")
             say = f"About {payload['DEEPER']['item']}: " + (asked or "one level deeper") + "."
@@ -129,11 +135,21 @@ class FakeLLM:
             yield text[i : i + 12]
 
 
+class FakeFetch:
+    """Stands in for HTTP: one readable page, slowly enough to see "Reading …"."""
+
+    async def execute(self, url, timeout_seconds=None):
+        await asyncio.sleep(0.4)
+        body = "<html><head><title>Rates held</title></head><body><p>Held at 5%.</p></body></html>"
+        return {"status": 200, "content_type": "text/html", "body": body, "url": url}
+
+
 @pytest.fixture(scope="module")
 def server(tmp_path_factory):
     store = ThreadStore(tmp_path_factory.mktemp("e2e") / "e2e.db")
     llm = FakeLLM()
-    app = create_app(Conversation(store, HarnessResponder(llm)), "fake:model")
+    responder = HarnessResponder(llm, fetcher=FakeFetch())
+    app = create_app(Conversation(store, responder), "fake:model")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -373,7 +389,7 @@ def test_diagrams_are_tappable_and_math_renders(page) -> None:
 
 def test_web_search_status_and_sources(page) -> None:
     page.click(".sidebar .newbtn")
-    assert page.locator("header .chip").inner_text().endswith("· web")
+    assert page.locator("#webToggle").get_attribute("aria-pressed") == "true"
     page.fill("#input", "What's the news in India today?")
     page.keyboard.press("Enter")
     status = page.locator(".searching")
@@ -388,3 +404,38 @@ def test_web_search_status_and_sources(page) -> None:
     assert links.first.locator(".host").inner_text() == "example.com"
     page.reload()
     page.locator(".sources a").first.wait_for()  # sources are saved with the answer
+
+
+def test_a_pasted_link_is_read_and_cited(page) -> None:
+    page.click(".sidebar .newbtn")
+    page.fill("#input", "What does https://bank.example/rates say?")
+    page.keyboard.press("Enter")
+    status = page.locator(".searching")
+    status.wait_for()
+    assert status.inner_text() == "Reading bank.example…"
+    done(page)
+    say = page.locator(".turn-wrap").last.locator(".say")
+    assert say.inner_text() == "The bank held rates at 5% 1, and nothing else."  # [7] doesn't exist
+    cite = say.locator("a.cite")
+    assert cite.count() == 1 and cite.get_attribute("href") == "https://bank.example/rates"
+    assert cite.get_attribute("title") == "Rates held"
+    source = page.locator(".sources a")
+    assert source.count() == 1 and source.locator(".n").inner_text() == "1"
+
+
+def test_web_off_for_a_conversation_searches_nothing(page, server) -> None:
+    _, llm = server
+    page.click(".sidebar .newbtn")
+    toggle = page.locator("#webToggle")
+    toggle.click()
+    assert toggle.get_attribute("aria-pressed") == "false"
+    before = len(llm.payloads)
+    page.fill("#input", "Any news? https://bank.example/rates")
+    page.keyboard.press("Enter")
+    done(page)
+    assert page.locator(".sources").count() == 0
+    assert "SOURCES" not in llm.payloads[before]
+    page.reload()  # remembered for this conversation
+    assert page.locator("#webToggle").get_attribute("aria-pressed") == "false"
+    page.click(".sidebar .newbtn")  # a new conversation starts with web on
+    assert page.locator("#webToggle").get_attribute("aria-pressed") == "true"

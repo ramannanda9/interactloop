@@ -1,5 +1,9 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { splitMath } from "../lib/math";
+import type { Source } from "../types";
+
+/** The numbered sources of the answer being shown: [n] in its text links to source n. */
+export const Cites = createContext<Map<number, Source> | null>(null);
 
 type Katex = typeof import("katex");
 let katexLoad: Promise<Katex> | null = null;
@@ -20,8 +24,10 @@ function useKatex(needed: boolean): Katex | null {
 
 /** Plain text with `inline code` and \( math \) / \[ math \] (rendered as native MathML). */
 export function RichText({ text }: { text: string }) {
+  const cites = useContext(Cites);
   const pieces = splitMath(text);
   const katex = useKatex(pieces.some((p) => "tex" in p));
+  const withInlineCode = (t: string) => inlineCode(t, cites);
   if (pieces.length === 1 && "text" in pieces[0]) return <>{withInlineCode(text)}</>;
   return (
     <>
@@ -47,7 +53,29 @@ export function RichText({ text }: { text: string }) {
 }
 
 /** `name` renders as code; an unclosed backtick (mid-stream) stays as typed. */
-function withInlineCode(text: string) {
+function inlineCode(text: string, cites: Map<number, Source> | null) {
   const parts = text.split(/`([^`\n]+)`/);
-  return parts.length === 1 ? text : parts.map((p, i) => (i % 2 ? <code key={i}>{p}</code> : p));
+  if (parts.length === 1) return withCites(text, cites);
+  return parts.map((p, i) => {
+    if (i % 2) return <code key={i}>{p}</code>;
+    const run = withCites(p, cites);
+    return typeof run === "string" ? run : <span key={i}>{run}</span>;
+  });
+}
+
+/** [n] → a small link to source n, when the answer has that source. Otherwise left as typed. */
+function withCites(text: string, cites: Map<number, Source> | null) {
+  if (!cites?.size) return text;
+  const parts = text.split(/\[(\d{1,2})\]/);
+  if (parts.length === 1) return text;
+  return parts.map((p, i) => {
+    if (i % 2 === 0) return p;
+    const src = cites.get(Number(p));
+    if (!src) return `[${p}]`;
+    return (
+      <a key={i} className="cite" href={src.url} target="_blank" rel="noopener noreferrer" title={src.title}>
+        {p}
+      </a>
+    );
+  });
 }

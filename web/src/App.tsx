@@ -89,10 +89,7 @@ function Header({ side, onSide }: { side: boolean; onSide: () => void }) {
         ☰
       </button>
       <h1>interactloop</h1>
-      <span className="chip" title={loop.webSearch ? "Can search the web when a question needs it" : undefined}>
-        {loop.llm ?? "no LLM"}
-        {loop.webSearch ? " · web" : ""}
-      </span>
+      <span className="chip">{loop.llm ?? "no LLM"}</span>
     </header>
   );
 }
@@ -214,6 +211,30 @@ function Hello() {
   );
 }
 
+/** Per conversation: may this one look things up? Off means nothing leaves the machine but
+ * the question to the model. Hidden when there's nothing to look things up with. */
+function WebToggle() {
+  const loop = useLoop();
+  const { builtin, sources, fetch } = loop.web;
+  if (!loop.canAnswer || !(builtin || sources.length || fetch)) return null;
+  const can = [
+    ...(builtin || sources.length ? [`search the web (${[...(builtin ? ["built-in"] : []), ...sources].join(", ")})`] : []),
+    ...(fetch ? ["read links you paste"] : []),
+  ].join(" and ");
+  return (
+    <button
+      type="button"
+      id="webToggle"
+      className={`webtoggle${loop.webOn ? " on" : ""}`}
+      aria-pressed={loop.webOn}
+      title={loop.webOn ? `Web on: may ${can}. Click to turn off for this conversation.` : `Web off for this conversation: nothing is searched or fetched. Click to allow it to ${can}.`}
+      onClick={loop.toggleWeb}
+    >
+      Web
+    </button>
+  );
+}
+
 function Composer() {
   const loop = useLoop();
   const [text, setText] = useState("");
@@ -256,6 +277,7 @@ function Composer() {
             }
           }}
         />
+        <WebToggle />
         {loop.busy ? (
           <button type="button" className="send stop" aria-label="Stop" onClick={loop.stop}>
             ■

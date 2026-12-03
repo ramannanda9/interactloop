@@ -150,3 +150,66 @@ Web search:
   If sources disagree or look dated, say so. Never invent details the results don't give.
 - TODAY in the request is the current date; use it for "today", "this week", "latest".
 """
+
+# Appended to RESPOND_SYSTEM when the request carries SOURCES (pages read, search results).
+SOURCES_RULES = """
+
+Sources:
+- SOURCES lists numbered pages and search results gathered for this question (pages the
+  person linked, then search results). Use them for anything current or specific.
+- FINDINGS, when present, are the facts already pulled from those sources, each with the
+  numbers it came from ("from"). Rely on them, and cite those same numbers. NOT_FOUND says
+  what the sources didn't cover: say so rather than filling the gap from memory as fact.
+- Cite with the number in brackets right after the claim it supports: "The bill passed
+  on Tuesday [2]." Cite in the text and in view details. Only cite numbers in SOURCES;
+  never write a URL.
+- If SOURCES don't cover the question, or SOURCE_NOTES says a source failed, say so
+  plainly and answer from what you know, noting it may be out of date.
+"""
+
+# The small call that decides whether a model without its own search tool should search.
+DECIDE_SEARCH_SYSTEM = """
+Decide whether answering the QUESTION (or the question ABOUT an item) needs a web search,
+and if so, what to search for.
+
+Most questions need NO search. Search only when a good answer depends on something recent
+or changing that you can't know: news, "today", "this week", "latest", prices, scores,
+releases, schedules, current officeholders, or events after your training data. TODAY is
+the current date. Also search when the question names something specific you don't
+recognize (a new product, paper, person or library).
+Never search for stable knowledge you can explain yourself: how things work, concepts,
+definitions, history, science, math, how code works. Never for opinions, advice, or replies
+about the conversation itself. When unsure, don't search.
+
+SOURCES are the places you can search, each with what it's good for. Send each query to
+the one source that fits it best: news to the news source, background to the encyclopedia,
+code errors to the programming Q&A, and so on. Use "web" (when listed) only when no other
+source fits; it costs more. Phrase each query for its source (an encyclopedia wants a topic
+name, a news search wants names and events).
+
+Reply with ONLY JSON: {"search": [{"q": "query", "source": "<a SOURCES name>"}, ...]} with
+at most {max} short, specific queries (include dates or places when they matter), or
+{"search": []} when no search is needed.
+""".strip()
+
+# The search agent's reading step: from numbered results to facts with their sources.
+DIGEST_SYSTEM = """
+You read search results and pages for someone about to answer the QUESTION (or the question
+ABOUT an item). Pull out the facts that help answer it, so they don't have to read it all.
+
+SOURCES are numbered. For each useful fact, give the numbers of the sources that state it.
+Only facts a source actually states: never add your own knowledge, never guess, keep
+numbers, names and dates exact. Note when sources disagree, and how recent each one is
+(TODAY is the current date). Skip what's irrelevant; fewer, sharper facts beat many.
+
+Ask for more searches ("search_more") only when the question is about something current or
+specific, the findings don't answer it, and a different query would plausibly find it. Never
+for background that's easy to explain without sources, and never the same query again. At
+most 2, each sent to the CAN_SEARCH source that fits ("web" only when nothing else fits).
+Usually: none.
+
+Reply with ONLY JSON:
+{"findings": [{"fact": "one sentence", "from": [1, 3]}, ...],
+ "missing": "what the sources don't cover, or empty",
+ "search_more": [{"q": "query", "source": "<CAN_SEARCH name>"}]}
+""".strip()

@@ -48,13 +48,13 @@ class StreamingLLM:
         self.last_usage = {"tokens_in": 10, "tokens_out": 5}
 
     async def stream_complete(self, system, messages, **kwargs):
-        self.calls.append({"messages": messages, "kwargs": kwargs})
+        self.calls.append({"system": system, "messages": messages, "kwargs": kwargs})
         text = self.replies.pop(0)
         for i in range(0, len(text), self.chunk):
             yield text[i : i + self.chunk]
 
     async def complete(self, system, messages, **kwargs):
-        self.calls.append({"messages": messages, "kwargs": kwargs})
+        self.calls.append({"system": system, "messages": messages, "kwargs": kwargs})
         return {"text": self.replies.pop(0)}
 
 
@@ -266,6 +266,7 @@ def test_http_endpoint_streams_ag_ui_sse(store) -> None:
         "llm": "fake:model",
         "can_answer": True,
         "web_search": False,
+        "web": {"builtin": False, "sources": [], "fetch": True},
     }
     assert client.get("/api/threads").json()[0]["id"] == "web"
     assert client.get("/api/threads/web").json()["turns"][0]["view"]["type"] == "steps"
@@ -497,19 +498,23 @@ def test_web_search_shows_progress_then_keeps_cited_sources(store) -> None:
 
     order = [
         "search"
-        if e.type.value == "STATE_DELTA" and deltas([e])[0]["path"].endswith("/searching")
+        if e.type.value == "STATE_DELTA" and deltas([e])[0]["path"].endswith("/status")
         else e.type.value
         for e in events
     ]
     assert order.index("search") < order.index("TEXT_MESSAGE_CONTENT")  # shown during the pause
-    assert deltas(events)[1] == {"op": "add", "path": "/turns/0/searching", "value": "india news"}
+    assert deltas(events)[1] == {
+        "op": "add",
+        "path": "/turns/0/status",
+        "value": "Searching the web for “india news”…",
+    }
 
     turn = store.get("t1")["turns"][0]
     assert turn["sources"] == [
         {"url": "https://a.example/1", "title": "A"},
         {"url": "https://b.example/2", "title": "https://b.example/2"},
     ]
-    assert turn["searches"] == ["india news"] and "searching" not in turn
+    assert turn["searches"] == ["india news"] and "status" not in turn
 
 
 def test_web_search_is_off_without_events_or_when_disabled(store) -> None:
@@ -527,7 +532,7 @@ def test_stopping_mid_search_cancels_the_model_call() -> None:
 
     async def go():
         stream = responder.respond({"QUESTION": "news?"})
-        assert await anext(stream) == ("search", "india news")
+        assert await anext(stream) == ("status", "Searching the web for “india news”…")
         await stream.aclose()  # the client went away while the search ran
         await asyncio.sleep(0)
 
