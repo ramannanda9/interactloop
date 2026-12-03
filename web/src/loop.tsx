@@ -1,10 +1,19 @@
-// The interaction loop on the client: one AG-UI HttpAgent per thread, plus the UI-only state
-// (which items are open, half-typed questions, chart tables) that never goes to the server.
+// The interaction loop on the client: one AG-UI HttpAgent per thread, the list of threads,
+// plus the UI-only state (which items are open, folded answers, half-typed questions, chart
+// tables) that never goes to the server.
 
 import { HttpAgent } from "@ag-ui/client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { explored } from "./lib/paths";
 import { emptyState, type ThreadState } from "./types";
+
+export interface ThreadInfo {
+  id: string;
+  title: string;
+  updated: number;
+}
+
+const UNDO_MS = 8000; // the server keeps a deleted thread restorable for 60s
 
 const uid = () => (crypto.randomUUID?.() ?? String(Math.random()).slice(2)).replace(/-/g, "").slice(0, 16);
 
@@ -24,6 +33,16 @@ export interface Loop {
   stop(): void;
   openThread(id: string): void;
   newThread(): void;
+
+  threads: ThreadInfo[];
+  renameThread(id: string, title: string): void;
+  deleteThread(id: string): void;
+  /** The thread just deleted, while it can still be restored. */
+  deleted: ThreadInfo | null;
+  undoDelete(): void;
+
+  isFolded(turnId: string): boolean;
+  toggleFold(turnId: string): void;
 
   isOpen(path: string): boolean;
   toggle(path: string): void;
@@ -53,7 +72,23 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [drafts, setDrafts] = useState<Map<string, string>>(new Map());
   const [tables, setTables] = useState<Set<string>>(new Set());
+  const [folded, setFolded] = useState<Set<string>>(new Set());
+  const [threads, setThreads] = useState<ThreadInfo[]>([]);
+  const [deleted, setDeleted] = useState<(ThreadInfo & { wasOpen: boolean }) | null>(null);
   const openedSinceRun = useRef(new Set<string>());
+  const runs = useRef(0); // a thread load that lands after a run started must not undo it
+  const undoTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  const refreshThreads = useCallback(() => {
+    fetch("/api/threads")
+      .then((r) => r.json())
+      .then(setThreads)
+      .catch(() => {});
+  }, []);
+  // A finished run can add a thread or change its title and order.
+  useEffect(() => {
+    if (!busy) refreshThreads();
+  }, [busy, threadId, refreshThreads]);
 
   const agent = useMemo(() => new HttpAgent({ url: "/api/agent", threadId }), [threadId]);
 
@@ -68,10 +103,11 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     localStorage.setItem("il-thread", threadId);
     let live = true;
+    const startedAt = runs.current;
     fetch(`/api/threads/${encodeURIComponent(threadId)}`)
       .then((r) => r.json())
       .then((s: ThreadState) => {
-        if (!live) return;
+        if (!live || runs.current !== startedAt) return;
         setState(s);
         setOpen(new Set(explored(s)));
       })
@@ -86,6 +122,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
       if (busy) return;
       setBusy(true);
       setError(null);
+      runs.current++;
       agent.setMessages(text ? [{ id: uid(), role: "user", content: text }] : []);
       agent.setState({}); // the server owns the thread; its snapshot arrives first
       const opened = [...openedSinceRun.current];
@@ -155,10 +192,61 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
       setOpen(new Set());
       setDrafts(new Map());
       setTables(new Set());
+      setFolded(new Set());
       setError(null);
       setThreadId(id);
     },
     newThread: () => loop.openThread(uid()),
+
+    threads,
+    renameThread: (id, title) => {
+      if (!title.trim()) return;
+      setThreads((ts) => ts.map((t) => (t.id === id ? { ...t, title: title.trim() } : t)));
+      fetch(`/api/threads/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+      })
+        .catch((e) => setError(String(e)))
+        .finally(refreshThreads);
+    },
+    deleteThread: (id) => {
+      const t = threads.find((x) => x.id === id);
+      if (!t || (busy && id === threadId)) return;
+      setThreads((ts) => ts.filter((x) => x.id !== id));
+      const wasOpen = id === threadId;
+      if (wasOpen) loop.newThread();
+      fetch(`/api/threads/${encodeURIComponent(id)}`, { method: "DELETE" })
+        .then((r) => {
+          if (!r.ok) throw new Error(`Could not delete: ${r.status}`);
+          clearTimeout(undoTimer.current);
+          setDeleted({ ...t, wasOpen });
+          undoTimer.current = setTimeout(() => setDeleted(null), UNDO_MS);
+        })
+        .catch((e) => (setError(String(e)), refreshThreads()));
+    },
+    deleted,
+    undoDelete: () => {
+      if (!deleted) return;
+      clearTimeout(undoTimer.current);
+      setDeleted(null);
+      fetch(`/api/threads/${encodeURIComponent(deleted.id)}/restore`, { method: "POST" })
+        .then((r) => {
+          if (!r.ok) throw new Error("Too late to undo");
+          // Back to it, unless something new was started meanwhile.
+          if (deleted.wasOpen && !state.turns.length) loop.openThread(deleted.id);
+        })
+        .catch((e) => setError(String(e)))
+        .finally(refreshThreads);
+    },
+
+    isFolded: (id) => folded.has(id),
+    toggleFold: (id) =>
+      setFolded((f) => {
+        const n = new Set(f);
+        if (!n.delete(id)) n.add(id);
+        return n;
+      }),
 
     isOpen: (path) => open.has(path),
     toggle: (path) => {

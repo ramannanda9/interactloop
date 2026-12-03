@@ -1,22 +1,28 @@
-"""Localhost HTTP layer. One AG-UI endpoint for runs; two reads for reloading threads.
+"""Localhost HTTP layer. One AG-UI endpoint for runs; thread reads, rename, delete/restore.
 
 The page is the React app in web/, built into ./static (npm run build in web/)."""
 
 from __future__ import annotations
 
 import asyncio
+import time
 from importlib import resources
 
 from ag_ui.core import RunAgentInput
 from ag_ui.encoder import EventEncoder
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from interactloop.conversation import Conversation
 
 
-def create_app(convo: Conversation, llm_label: str | None = None) -> FastAPI:
+class Rename(BaseModel):
+    title: str
+
+
+def create_app(convo: Conversation, llm_label: str | None = None, clock=time.time) -> FastAPI:
     app = FastAPI(title="interactloop", docs_url=None, redoc_url=None)
     # One person, one SQLite file: one run at a time. Routes are async so every store
     # access happens on the event loop thread.
@@ -35,11 +41,30 @@ def create_app(convo: Conversation, llm_label: str | None = None) -> FastAPI:
 
     @app.get("/api/threads")
     async def threads() -> list[dict]:
-        return convo.store.list()
+        return convo.store.list(clock())
 
     @app.get("/api/threads/{thread_id}")
     async def thread(thread_id: str) -> dict:
         return convo.store.get(thread_id)
+
+    @app.patch("/api/threads/{thread_id}")
+    async def rename(thread_id: str, body: Rename) -> dict:
+        if not convo.store.rename(thread_id, body.title):
+            raise HTTPException(404, "no such conversation, or an empty title")
+        return {"ok": True}
+
+    @app.delete("/api/threads/{thread_id}")
+    async def delete(thread_id: str) -> dict:
+        async with lock:  # never mid-run
+            if not convo.store.delete(thread_id, clock()):
+                raise HTTPException(404, "no such conversation")
+        return {"ok": True}
+
+    @app.post("/api/threads/{thread_id}/restore")
+    async def restore(thread_id: str) -> dict:
+        if not convo.store.restore(thread_id, clock()):
+            raise HTTPException(404, "too late to restore")
+        return {"ok": True}
 
     @app.post("/api/agent")
     async def agent(inp: RunAgentInput) -> StreamingResponse:

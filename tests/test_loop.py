@@ -115,7 +115,7 @@ def test_ask_streams_the_line_then_fills_the_view(store) -> None:
     saved = store.get("t1")
     assert saved["turns"][0]["say"] == "A vaccine trains memory cells."
     assert saved["turns"][0]["ask"] == "How do vaccines work?"
-    assert store.list()[0]["title"] == "How do vaccines work?"
+    assert store.list(now=2.0)[0]["title"] == "How do vaccines work?"
 
 
 def test_deeper_lands_inside_the_tapped_item_with_context(store) -> None:
@@ -344,3 +344,59 @@ def test_text_opening_with_inline_code_still_streams(store) -> None:
     events = collect(Conversation(store, HarnessResponder(llm)), run_input())
     assert types(events).count("TEXT_MESSAGE_CONTENT") > 1
     assert store.get("t1")["turns"][0]["say"].startswith("`m` is the number")
+
+
+def test_threads_rename_delete_undo_and_purge(tmp_path) -> None:
+    import sqlite3
+
+    from interactloop.conversation import UNDO_SECONDS
+
+    path = tmp_path / "old.db"  # a database from before rename/delete existed
+    db = sqlite3.connect(path)
+    db.execute(
+        "CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL,"
+        " updated REAL NOT NULL)"
+    )
+    db.execute("INSERT INTO threads VALUES ('a', 'Old', '{\"turns\": [], \"opened\": []}', 1)")
+    db.commit()
+    db.close()
+
+    store = ThreadStore(path)
+    turn = {"id": "x", "ask": "How do vaccines work?", "say": "s", "followups": []}
+    store.put("b", {"turns": [turn], "opened": []}, now=2.0)
+    assert [t["id"] for t in store.list(now=3.0)] == ["b", "a"]
+
+    assert store.rename("b", "  Vaccines \n basics ")
+    store.put("b", {"turns": [turn, turn], "opened": []}, now=4.0)  # a new turn keeps the name
+    assert store.list(now=5.0)[0]["title"] == "Vaccines basics"
+    assert not store.rename("b", "   ") and not store.rename("nope", "x")
+
+    assert store.delete("b", now=10.0)
+    assert [t["id"] for t in store.list(now=11.0)] == ["a"]
+    assert store.get("b") == {"turns": [], "opened": []} and not store.rename("b", "x")
+    assert store.restore("b", now=12.0)
+    assert store.get("b")["turns"][0]["ask"] == "How do vaccines work?"
+
+    assert store.delete("b", now=20.0)
+    assert not store.restore("b", now=21.0 + UNDO_SECONDS)  # purged: gone for real
+    assert not store.delete("nope", now=30.0)
+    store.close()
+
+
+def test_http_rename_delete_restore(store) -> None:
+    now = [100.0]
+    llm = StreamingLLM(reply("A vaccine trains memory cells.", STEPS))
+    client = TestClient(
+        create_app(Conversation(store, HarnessResponder(llm)), "fake:model", clock=lambda: now[0])
+    )
+    collect(Conversation(store, HarnessResponder(llm)), run_input("web"))
+    assert client.patch("/api/threads/web", json={"title": "Vaccines"}).status_code == 200
+    assert client.get("/api/threads").json()[0]["title"] == "Vaccines"
+    assert client.delete("/api/threads/web").status_code == 200
+    assert client.get("/api/threads").json() == []
+    assert client.post("/api/threads/web/restore").status_code == 200
+    assert client.get("/api/threads").json()[0]["id"] == "web"
+    assert client.delete("/api/threads/web").status_code == 200
+    now[0] += 3600
+    assert client.post("/api/threads/web/restore").status_code == 404
+    assert client.delete("/api/threads/web").status_code == 404

@@ -41,6 +41,8 @@ from ag_ui.core import (
 )
 
 HISTORY_TURNS = 6
+UNDO_SECONDS = 60  # a deleted thread can be restored this long, then it is purged
+MAX_TITLE = 80
 MAX_OPENED = 12
 MAX_QUESTION = 2000
 MAX_SELECTION = 300
@@ -65,33 +67,77 @@ class RunError(ValueError):
 
 
 class ThreadStore:
+    """Threads in one SQLite file. Titles come from the first question until renamed.
+    Deleting hides a thread at once and purges it after UNDO_SECONDS (restore before then)."""
+
     def __init__(self, path: str | Path) -> None:
         self._db = sqlite3.connect(str(path), check_same_thread=False)
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS threads ("
             " id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, updated REAL NOT NULL)"
         )
+        have = {row[1] for row in self._db.execute("PRAGMA table_info(threads)")}
+        if "renamed" not in have:  # databases from before rename/delete
+            self._db.execute("ALTER TABLE threads ADD COLUMN renamed INTEGER NOT NULL DEFAULT 0")
+        if "deleted" not in have:
+            self._db.execute("ALTER TABLE threads ADD COLUMN deleted REAL")
         self._db.commit()
 
     def get(self, thread_id: str) -> dict[str, Any]:
-        row = self._db.execute("SELECT state FROM threads WHERE id = ?", (thread_id,)).fetchone()
+        row = self._db.execute(
+            "SELECT state FROM threads WHERE id = ? AND deleted IS NULL", (thread_id,)
+        ).fetchone()
         return json.loads(row[0]) if row else empty_state()
 
     def put(self, thread_id: str, state: dict[str, Any], now: float) -> None:
-        title = state["turns"][0]["ask"][:80] if state["turns"] else "New conversation"
+        title = state["turns"][0]["ask"][:MAX_TITLE] if state["turns"] else "New conversation"
         self._db.execute(
             "INSERT INTO threads (id, title, state, updated) VALUES (?, ?, ?, ?)"
-            " ON CONFLICT(id) DO UPDATE SET title = excluded.title, state = excluded.state,"
-            " updated = excluded.updated",
+            " ON CONFLICT(id) DO UPDATE SET"
+            " title = CASE WHEN threads.renamed THEN threads.title ELSE excluded.title END,"
+            " state = excluded.state, updated = excluded.updated",
             (thread_id, title, json.dumps(state), now),
         )
         self._db.commit()
 
-    def list(self, limit: int = 30) -> list[dict[str, Any]]:
+    def list(self, now: float, limit: int = 100) -> list[dict[str, Any]]:
+        self._purge(now)
         rows = self._db.execute(
-            "SELECT id, title, updated FROM threads ORDER BY updated DESC LIMIT ?", (limit,)
+            "SELECT id, title, updated FROM threads WHERE deleted IS NULL"
+            " ORDER BY updated DESC LIMIT ?",
+            (limit,),
         ).fetchall()
         return [{"id": i, "title": t, "updated": u} for i, t, u in rows]
+
+    def rename(self, thread_id: str, title: str) -> bool:
+        title = re.sub(r"\s+", " ", title).strip()[:MAX_TITLE]
+        if not title:
+            return False
+        cur = self._db.execute(
+            "UPDATE threads SET title = ?, renamed = 1 WHERE id = ? AND deleted IS NULL",
+            (title, thread_id),
+        )
+        self._db.commit()
+        return cur.rowcount == 1
+
+    def delete(self, thread_id: str, now: float) -> bool:
+        cur = self._db.execute(
+            "UPDATE threads SET deleted = ? WHERE id = ? AND deleted IS NULL", (now, thread_id)
+        )
+        self._purge(now)
+        return cur.rowcount == 1
+
+    def restore(self, thread_id: str, now: float) -> bool:
+        self._purge(now)
+        cur = self._db.execute("UPDATE threads SET deleted = NULL WHERE id = ?", (thread_id,))
+        self._db.commit()
+        return cur.rowcount == 1
+
+    def _purge(self, now: float) -> None:
+        self._db.execute(
+            "DELETE FROM threads WHERE deleted IS NOT NULL AND deleted < ?", (now - UNDO_SECONDS,)
+        )
+        self._db.commit()
 
     def close(self) -> None:
         self._db.close()

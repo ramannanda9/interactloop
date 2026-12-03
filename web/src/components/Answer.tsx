@@ -44,7 +44,7 @@ export function Answer({
         className={`say${itemPath ? " small" : ""}${slot.pending ? " caret" : ""}`}
         data-path={path}
       >
-        {withInlineCode(say)}
+        {paragraphs(say)}
       </p>
       {slot.pending ? (
         <div className="skeleton" />
@@ -92,6 +92,17 @@ function Code({ slot }: { slot: AnswerT }) {
       <CodeBlock code={slot.code!} lang={slot.lang} changed={changed} />
     </div>
   );
+}
+
+/** Blank-line separated paragraphs; a single paragraph stays one plain text run. */
+function paragraphs(text: string) {
+  const paras = text.split(/\n\s*\n/);
+  if (paras.length === 1) return withInlineCode(text);
+  return paras.map((p, i) => (
+    <span key={i} className="para">
+      {withInlineCode(p)}
+    </span>
+  ));
 }
 
 /** `name` in the text renders as code; an unclosed backtick (mid-stream) stays as typed. */

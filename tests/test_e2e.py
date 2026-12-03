@@ -215,7 +215,10 @@ def test_full_interaction_loop(page, server) -> None:
     ask(page, "It isn't using x?")
     fix = page.locator(".turn-wrap").last
     assert fix.locator(".view").count() == 0
-    assert fix.locator(".say").inner_text() == "Right, x never changed.\n\nNow it does."
+    assert fix.locator(".say .para").all_inner_texts() == [
+        "Right, x never changed.",
+        "Now it does.",
+    ]
     assert fix.locator(".fixnote").inner_text() == "Fixed “Antigen shown” · 1 line changed"
     assert fix.locator(".line.changed").all_inner_texts() == ["x += 1\n"]
 
@@ -234,3 +237,51 @@ def test_stop_drops_the_half_written_answer(page) -> None:
     page.wait_for_function("() => !document.querySelector('.caret')", timeout=5000)
     page.wait_for_function("() => !document.getElementById('input').disabled", timeout=5000)
     assert page.locator(".turn-wrap").count() == 0
+
+
+def test_conversations_sidebar_fold_rename_delete_undo(page) -> None:
+    page.click(".sidebar .newbtn")
+    page.wait_for_selector(".hello")
+    ask(page, "How do vaccines work?")
+    side = page.locator(".sidebar li.on")
+    page.wait_for_function(
+        "() => document.querySelector('.sidebar li.on .open')?.textContent === 'How do vaccines work?'"
+    )
+
+    # Fold an answer down to one line, then back.
+    turn = page.locator(".turn-wrap").first
+    turn.hover()
+    turn.locator("> .fold").click()
+    assert turn.locator(".view").count() == 0
+    assert turn.locator("> .folded-say").inner_text() == "A vaccine trains memory cells."
+    turn.locator("> .folded-say").click()
+    assert turn.locator(".view").count() == 1
+
+    # Rename: Escape cancels, Enter saves, and the name survives a reload and a new turn.
+    side.locator("button[title=Rename]").click()
+    page.keyboard.type("Nope")
+    page.keyboard.press("Escape")
+    assert side.locator(".open").inner_text() == "How do vaccines work?"
+    side.locator("button[title=Rename]").click()
+    page.keyboard.type("Vaccines")
+    page.keyboard.press("Enter")
+    page.wait_for_function(
+        "() => document.querySelector('.sidebar li.on .open')?.textContent === 'Vaccines'"
+    )
+    ask(page, "What if I invest more?")
+    page.reload()
+    page.wait_for_selector(".turn-wrap")
+    assert page.locator(".sidebar li.on .open").inner_text() == "Vaccines"
+
+    # Delete the open conversation: it goes, a fresh one opens; Undo brings it back.
+    count = page.locator(".sidebar li").count()
+    page.locator(".sidebar li.on button[title=Delete]").click()
+    page.wait_for_selector(".toast")
+    assert "Vaccines" in page.locator(".toast").inner_text()
+    page.wait_for_selector(".hello")
+    assert page.locator(".sidebar li").count() == count - 1
+    page.click(".toast button")
+    page.wait_for_selector(".turn-wrap")
+    assert page.locator(".turn-wrap").count() == 2
+    assert page.locator(".sidebar li.on .open").inner_text() == "Vaccines"
+    assert page.locator(".toast").count() == 0

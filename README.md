@@ -6,7 +6,8 @@ a chart, a timeline, a tree of parts, or sliders to play "what if". When talking
 (a correction, a quick fact), it's just a few sentences, and fixed code comes back with the
 changed lines marked against what it fixes. Tap any piece to open it, then ask about it in
 your own words (or just "go deeper"): the answer grows right there, under that piece. Select
-any words to ask what they mean.
+any words to ask what they mean. Conversations live in a sidebar (rename, delete with undo),
+and any answer folds down to one line.
 
 ```
 ask ─▶ text (streams in) + a view if it helps ─▶ tap / drag / select ─▶ it goes deeper in place ─┐
@@ -35,7 +36,7 @@ Open http://127.0.0.1:8765.
 | `views.py` | The fixed view catalog — `steps`, `timeline`, `compare`, `tree`, `chart`, `whatif`, `cards` — and strict validation. The model fills a view; it never invents layout. What-if formulas are a whitelisted arithmetic expression, checked over every slider's full range. |
 | `llm/responder.py` | One call per turn. The model writes the line, a marker, then the view JSON; the line streams token by token, the view is validated, and a bad view gets one repair call (the line on screen is kept). |
 | `conversation.py` | The loop, spoken as [AG-UI](https://docs.ag-ui.com) events. Thread state is `{"turns": [...], "opened": [...]}`; a run streams `TEXT_MESSAGE_*` for the line and `STATE_DELTA` (JSON Patch) for the view. A question about an item appends to that item's own list (`/turns/0/view/items/2/more/0`), so each item is a small nested thread. Recent turns (as outlines) and the items you opened go into each prompt. |
-| `app/server.py` | `POST /api/agent` takes an AG-UI `RunAgentInput` and streams SSE. Any AG-UI client can drive it. |
+| `app/server.py` | `POST /api/agent` takes an AG-UI `RunAgentInput` and streams SSE. Any AG-UI client can drive it. `/api/threads` lists, reads, renames (`PATCH`) and deletes conversations; a delete can be undone (`POST …/restore`) for 60 s, then it's purged from the database. |
 | `web/` | The page: React + TypeScript (Vite), talking to the server through `@ag-ui/client`'s `HttpAgent`. One component per view type, charts with hover and a table view, sliders that recompute locally, per-item ask boxes, select-to-explain, stop, thread history. Built into `interactloop/app/static/` and committed, so running the app needs no Node. |
 
 `forwardedProps.action` picks what a run does: `ask` (the last user message), `deeper`

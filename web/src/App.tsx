@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Answer } from "./components/Answer";
 import { turnOf } from "./lib/paths";
 import { useLoop } from "./loop";
+import type { ThreadState } from "./types";
 
 const EXAMPLES = [
   "How do vaccines train the immune system?",
@@ -10,69 +11,177 @@ const EXAMPLES = [
   "How did the internet get started?",
 ];
 
+const WIDE = "(min-width: 900px)";
+
 export function App() {
   const loop = useLoop();
   const turns = loop.state.turns;
+  // Wide screens keep the list beside the thread; narrow ones open it over the thread.
+  const [side, setSide] = useState(() => matchMedia(WIDE).matches);
+  const narrowClose = () => !matchMedia(WIDE).matches && setSide(false);
   return (
     <>
-      <Header />
-      <main>
-        <div className="thread">
-          {!turns.length && !loop.busy && <Hello />}
-          {turns.map((t, i) => (
-            <div key={t.id} className="turn-wrap">
-              <div className="ask">{t.ask}</div>
-              <Answer slot={t} path={`/turns/${i}`} last={i === turns.length - 1} />
+      <Header side={side} onSide={() => setSide(!side)} />
+      <div className={`shell${side ? " side-open" : ""}`}>
+        {side && <Sidebar onPick={narrowClose} />}
+        {side && <div className="scrim" onClick={() => setSide(false)} />}
+        <div className="pane">
+          <main>
+            <div className="thread">
+              {!turns.length && !loop.busy && <Hello />}
+              {turns.map((t, i) => (
+                <Turn key={t.id} turn={t} path={`/turns/${i}`} last={i === turns.length - 1} />
+              ))}
+              {loop.error && <p className="err">{loop.error}</p>}
             </div>
-          ))}
-          {loop.error && <p className="err">{loop.error}</p>}
+          </main>
+          <Composer />
         </div>
-      </main>
-      <Composer />
+      </div>
+      <UndoToast />
       <ExplainSelection />
     </>
   );
 }
 
-function Header() {
+/** A question and its answer. Folding hides the answer down to one line; nothing is lost. */
+function Turn({ turn, path, last }: { turn: ThreadState["turns"][number]; path: string; last: boolean }) {
   const loop = useLoop();
-  const [list, setList] = useState<{ id: string; title: string }[] | null>(null);
-  useEffect(() => {
-    if (!list) return;
-    const close = (e: MouseEvent) => !(e.target as Element).closest(".history, #historyBtn") && setList(null);
-    document.addEventListener("click", close);
-    return () => document.removeEventListener("click", close);
-  }, [list]);
+  const folded = loop.isFolded(turn.id) && !turn.pending;
+  return (
+    <div className={`turn-wrap${folded ? " folded" : ""}`}>
+      <div className="ask">{turn.ask}</div>
+      {!turn.pending && (
+        <button
+          className="fold"
+          aria-expanded={!folded}
+          aria-label={folded ? "Show answer" : "Fold answer"}
+          title={folded ? "Show answer" : "Fold answer"}
+          onClick={() => loop.toggleFold(turn.id)}
+        >
+          <span className="chev" aria-hidden="true">
+            ›
+          </span>
+        </button>
+      )}
+      {folded ? (
+        <button className="folded-say" onClick={() => loop.toggleFold(turn.id)}>
+          {turn.say}
+        </button>
+      ) : (
+        <Answer slot={turn} path={path} last={last} />
+      )}
+    </div>
+  );
+}
+
+function Header({ side, onSide }: { side: boolean; onSide: () => void }) {
+  const loop = useLoop();
   return (
     <header>
+      <button
+        className="hbtn icon"
+        id="sideBtn"
+        aria-label={side ? "Hide conversations" : "Show conversations"}
+        aria-expanded={side}
+        onClick={onSide}
+      >
+        ☰
+      </button>
       <h1>interactloop</h1>
       <span className="chip">{loop.llm ?? "no LLM"}</span>
-      <button
-        id="historyBtn"
-        className="hbtn"
-        aria-expanded={!!list}
-        onClick={async () => setList(list ? null : await (await fetch("/api/threads")).json())}
-      >
-        History
-      </button>
-      <button className="hbtn" disabled={loop.busy} onClick={() => (setList(null), loop.newThread())}>
-        New
-      </button>
-      {list && (
-        <div className="history">
-          {!list.length && <div className="none">Nothing yet.</div>}
-          {list.map((t) => (
-            <button
-              key={t.id}
-              className={t.id === loop.threadId ? "on" : ""}
-              onClick={() => (setList(null), loop.openThread(t.id))}
-            >
-              {t.title}
-            </button>
-          ))}
-        </div>
-      )}
     </header>
+  );
+}
+
+/** Conversations, newest first: open, rename (double-click or ✎), delete (with undo). */
+function Sidebar({ onPick }: { onPick: () => void }) {
+  const loop = useLoop();
+  const [editing, setEditing] = useState<string | null>(null);
+  return (
+    <nav className="sidebar" aria-label="Conversations">
+      <button className="newbtn" disabled={loop.busy} onClick={() => (loop.newThread(), onPick())}>
+        + New conversation
+      </button>
+      <ul>
+        {!loop.threads.length && <li className="none">No conversations yet.</li>}
+        {loop.threads.map((t) => (
+          <li key={t.id} className={t.id === loop.threadId ? "on" : ""}>
+            {editing === t.id ? (
+              <RenameBox
+                title={t.title}
+                onDone={(title) => {
+                  setEditing(null);
+                  if (title !== null && title.trim() && title.trim() !== t.title) loop.renameThread(t.id, title);
+                }}
+              />
+            ) : (
+              <>
+                <button
+                  className="open"
+                  title={t.title}
+                  disabled={loop.busy && t.id !== loop.threadId}
+                  aria-current={t.id === loop.threadId ? "page" : undefined}
+                  onClick={() => (loop.openThread(t.id), onPick())}
+                  onDoubleClick={() => setEditing(t.id)}
+                >
+                  {t.title}
+                </button>
+                <button className="act" aria-label={`Rename “${t.title}”`} title="Rename" onClick={() => setEditing(t.id)}>
+                  ✎
+                </button>
+                <button
+                  className="act"
+                  aria-label={`Delete “${t.title}”`}
+                  title="Delete"
+                  disabled={loop.busy && t.id === loop.threadId}
+                  onClick={() => loop.deleteThread(t.id)}
+                >
+                  ×
+                </button>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+}
+
+function RenameBox({ title, onDone }: { title: string; onDone: (title: string | null) => void }) {
+  const [text, setText] = useState(title);
+  const done = useRef(false);
+  const finish = (value: string | null) => {
+    if (done.current) return; // Enter, then the blur it causes
+    done.current = true;
+    onDone(value);
+  };
+  return (
+    <input
+      className="rename"
+      aria-label="Conversation name"
+      autoFocus
+      value={text}
+      maxLength={80}
+      onFocus={(e) => e.target.select()}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => finish(text)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") finish(text);
+        if (e.key === "Escape") finish(null);
+      }}
+    />
+  );
+}
+
+function UndoToast() {
+  const loop = useLoop();
+  if (!loop.deleted) return null;
+  return (
+    <div className="toast" role="status">
+      <span>Deleted “{loop.deleted.title}”</span>
+      <button onClick={loop.undoDelete}>Undo</button>
+    </div>
   );
 }
 
