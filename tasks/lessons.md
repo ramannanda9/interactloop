@@ -28,3 +28,11 @@
   clarifications, short facts) stays conversation; a view earns its place by showing a shape.
 - **Rule:** The model must see whatever it may be asked to change (full recent code, not an
   outline), and a fix should show up *against* the original, not as a new artifact.
+
+## 2026-12-03 — Sentence quotas made the text unnatural
+- **Mistake:** Kept "1-2 sentences with a view / 1-3 without" from when the text was a caption,
+  plus a 1500-char cut. "Not a wall of text" became "barely any text", so explanations that
+  needed room were cramped or clipped.
+- **Rule:** Don't legislate length with counts. State the principle (answer first, as long as
+  needed, no padding, don't narrate the view) and let the question set the length. Hard
+  caps are safety bounds only, and they cut at a sentence, never mid-word.

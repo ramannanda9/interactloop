@@ -21,7 +21,7 @@ VIEW_TYPES = ("steps", "timeline", "compare", "tree", "chart", "whatif", "cards"
 
 MAX_LABEL = 60
 MAX_DETAIL = 320
-MAX_SAY = 1500  # a few short paragraphs when there is no view
+MAX_SAY = 6000  # a safety bound, not a style rule: length is the model's call
 MAX_ITEMS = 8
 MAX_FOLLOWUPS = 3
 MAX_SERIES = 3  # categorical palette validates all-pairs for 3 slots
@@ -79,7 +79,11 @@ def clean_say(text: str) -> str:
     text = "\n\n".join(p for p in paras if p)
     if not text:
         raise ViewError("the answer text before the marker is empty")
-    return text[:MAX_SAY]
+    if len(text) <= MAX_SAY:
+        return text
+    cut = text[:MAX_SAY]  # end on a sentence, never mid-word
+    end = max(cut.rfind(". "), cut.rfind("? "), cut.rfind("! "), cut.rfind("\n\n"))
+    return cut[: end + 1].rstrip() if end > MAX_SAY // 2 else cut.rsplit(" ", 1)[0] + "…"
 
 
 # ── per-type validators ───────────────────────────────────────────────────────

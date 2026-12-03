@@ -155,3 +155,13 @@ def test_text_keeps_paragraphs_but_not_ragged_whitespace() -> None:
     assert clean_say("  You're right.\n  It isn't  used.\n\n\n Here's the fix. ") == (
         "You're right. It isn't used.\n\nHere's the fix."
     )
+
+
+def test_long_text_is_kept_and_only_a_runaway_is_cut_at_a_sentence() -> None:
+    from interactloop.views import MAX_SAY
+
+    long = " ".join(["This sentence explains one more part of the idea."] * 40)
+    assert clean_say(long) == long  # ~2000 chars: a real explanation, untouched
+    runaway = " ".join(["Another sentence."] * 1000)
+    cut = clean_say(runaway)
+    assert len(cut) <= MAX_SAY and cut.endswith("sentence.")

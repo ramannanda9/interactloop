@@ -41,7 +41,7 @@ export function Answer({
     <div className="turn">
       <p
         ref={sayRef}
-        className={`say${itemPath ? " small" : ""}${slot.pending ? " caret" : ""}`}
+        className={`say${itemPath ? " small" : say.length > 320 ? " long" : ""}${slot.pending ? " caret" : ""}`}
         data-path={path}
       >
         {paragraphs(say)}

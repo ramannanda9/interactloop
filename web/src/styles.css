@@ -47,6 +47,7 @@
   .turn { display: flex; flex-direction: column; gap: 12px; }
   .say { font-size: 19px; line-height: 1.45; letter-spacing: -.01em; margin: 0; }
   .say.small { font-size: 16px; }
+  .say.long { font-size: 17px; line-height: 1.55; }
   .say .para { display: block; }
   .say .para + .para { margin-top: .55em; }
   .say code { font: .85em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
