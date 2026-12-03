@@ -76,7 +76,10 @@ CARDS = {"type": "cards", "items": [{"label": "B cells", "detail": "Make antibod
 
 
 class FakeLLM:
-    """Answers by what the payload asks for; streams slowly enough to see the caret."""
+    """Answers by what the payload asks for; streams slowly enough to see the caret.
+    Reports server-tool events like agent-harness >= 0.15, and searches for "news"."""
+
+    SERVER_TOOL_EVENTS = True
 
     def __init__(self) -> None:
         self.payloads: list[dict] = []
@@ -85,6 +88,17 @@ class FakeLLM:
         payload = json.loads(messages[0]["content"])
         self.payloads.append(payload)
         q = str(payload.get("QUESTION", "")).lower()
+        emit = kwargs.get("on_event")
+        if "news" in q and emit:
+            emit({"type": "tool_use", "name": "web_search", "input": {"query": "india news today"}})
+            await asyncio.sleep(0.6)  # the search runs: the page says what it's looking up
+            emit({"type": "citation", "url": "https://www.example.com/a", "title": "Bill passes"})
+            emit({"type": "citation", "url": "https://news.example.org/b", "title": "Vote count"})
+            text = f"The bill passed both houses.\n{VIEW_MARKER}\n{{}}"
+            for i in range(0, len(text), 12):
+                await asyncio.sleep(0.005)
+                yield text[i : i + 12]
+            return
         if "deeper" in payload:
             asked = payload["DEEPER"].get("question")
             say = f"About {payload['DEEPER']['item']}: " + (asked or "one level deeper") + "."
@@ -355,3 +369,22 @@ def test_diagrams_are_tappable_and_math_renders(page) -> None:
     assert node.get_attribute("class") == "item open"
     assert node.locator(".detail .math math").count() == 1
     assert page.locator(".diagram .muted").count() == 0  # no drawing fell back to the list
+
+
+def test_web_search_status_and_sources(page) -> None:
+    page.click(".sidebar .newbtn")
+    assert page.locator("header .chip").inner_text().endswith("· web")
+    page.fill("#input", "What's the news in India today?")
+    page.keyboard.press("Enter")
+    status = page.locator(".searching")
+    status.wait_for()
+    assert status.inner_text() == "Searching the web for “india news today”…"
+    done(page)
+    assert page.locator(".searching").count() == 0
+    links = page.locator(".sources a")
+    assert links.count() == 2
+    assert links.first.get_attribute("href") == "https://www.example.com/a"
+    assert links.first.get_attribute("rel") == "noopener noreferrer"
+    assert links.first.locator(".host").inner_text() == "example.com"
+    page.reload()
+    page.locator(".sources a").first.wait_for()  # sources are saved with the answer

@@ -18,7 +18,7 @@ DEFAULT_HOME = Path(os.environ.get("INTERACTLOOP_HOME", Path.home() / ".interact
 
 
 def build_conversation(
-    provider: str, model: str | None, db: str | None
+    provider: str, model: str | None, db: str | None, web_search: bool = True
 ) -> tuple[Conversation, str | None]:
     responder, label = None, None
     if provider != "none":
@@ -26,7 +26,7 @@ def build_conversation(
 
         try:
             llm, label = build_llm(provider, model)
-            responder = HarnessResponder(llm)
+            responder = HarnessResponder(llm, web_search=web_search)
         except ProviderError as exc:
             if provider != "auto":
                 sys.exit(f"error: {exc}")
@@ -50,14 +50,24 @@ def main(argv: list[str] | None = None) -> None:
     serve.add_argument("--model", default=None)
     serve.add_argument("--db", default=None, help="workspace file (default ~/.interactloop)")
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument(
+        "--no-web-search",
+        dest="web_search",
+        action="store_false",
+        help="never search the web (on by default where the LLM supports it)",
+    )
     args = parser.parse_args(argv)
 
     import uvicorn
 
     from interactloop.app.server import create_app
 
-    convo, label = build_conversation(args.provider, args.model, args.db)
-    print(f"interactloop → http://127.0.0.1:{args.port}  (LLM: {label or 'none'})")
+    convo, label = build_conversation(args.provider, args.model, args.db, args.web_search)
+    web = getattr(convo.responder, "web_search", False)
+    print(
+        f"interactloop → http://127.0.0.1:{args.port}  (LLM: {label or 'none'}"
+        f"{', web search on' if web else ''})"
+    )
     uvicorn.run(create_app(convo, label), host="127.0.0.1", port=args.port, log_level="warning")
 
 

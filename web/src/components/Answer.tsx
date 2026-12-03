@@ -48,11 +48,19 @@ export function Answer({
         {paragraphs(say)}
       </p>
       {slot.pending ? (
-        <div className="skeleton" />
+        <>
+          {slot.searching && (
+            <p className="searching" role="status">
+              Searching the web for “{slot.searching}”…
+            </p>
+          )}
+          <div className="skeleton" />
+        </>
       ) : (
         <>
           {slot.code && <Code slot={slot} />}
           {slot.view && <View view={slot.view} path={`${path}/view`} />}
+          {!!slot.sources?.length && <Sources slot={slot} />}
           {last && !!slot.followups?.length && (
             <div className="followups">
               {slot.followups.map((q) => (
@@ -104,4 +112,32 @@ function paragraphs(text: string) {
       <RichText text={p} />
     </span>
   ));
+}
+
+/** Where a web-searched answer came from: the sources its text cited, in citation order. */
+function Sources({ slot }: { slot: AnswerT }) {
+  const host = (url: string) => {
+    try {
+      return new URL(url).hostname.replace(/^www\./, "");
+    } catch {
+      return url;
+    }
+  };
+  return (
+    <div className="sources">
+      <p className="sources-head" title={slot.searches?.length ? `Searched: ${slot.searches.join(" · ")}` : undefined}>
+        Sources
+      </p>
+      <ol>
+        {slot.sources!.map((s) => (
+          <li key={s.url}>
+            <a href={s.url} target="_blank" rel="noopener noreferrer">
+              <span className="host">{host(s.url)}</span>
+              {s.title && s.title !== s.url && <span className="title">{s.title}</span>}
+            </a>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
 }

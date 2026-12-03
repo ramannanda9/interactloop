@@ -75,6 +75,10 @@ export interface Answer {
   code?: string;
   lang?: string;
   fixes?: string;
+  /** Web search: the query running now (while pending), what was searched, what was cited. */
+  searching?: string;
+  searches?: string[];
+  sources?: { url: string; title: string }[];
   followups?: string[];
   pending?: boolean;
 }

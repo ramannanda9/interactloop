@@ -89,7 +89,10 @@ function Header({ side, onSide }: { side: boolean; onSide: () => void }) {
         ☰
       </button>
       <h1>interactloop</h1>
-      <span className="chip">{loop.llm ?? "no LLM"}</span>
+      <span className="chip" title={loop.webSearch ? "Can search the web when a question needs it" : undefined}>
+        {loop.llm ?? "no LLM"}
+        {loop.webSearch ? " · web" : ""}
+      </span>
     </header>
   );
 }

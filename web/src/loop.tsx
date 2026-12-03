@@ -23,6 +23,7 @@ export interface Loop {
   busy: boolean;
   canAnswer: boolean;
   llm: string | null;
+  webSearch: boolean;
   error: string | null;
   /** The slot whose line is streaming in, and the text so far. */
   streaming: { path: string; text: string } | null;
@@ -68,7 +69,10 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [streaming, setStreaming] = useState<Loop["streaming"]>(null);
-  const [info, setInfo] = useState<{ llm: string | null; can_answer: boolean }>({ llm: null, can_answer: true });
+  const [info, setInfo] = useState<{ llm: string | null; can_answer: boolean; web_search?: boolean }>({
+    llm: null,
+    can_answer: true,
+  });
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [drafts, setDrafts] = useState<Map<string, string>>(new Map());
   const [tables, setTables] = useState<Set<string>>(new Set());
@@ -169,6 +173,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
     busy,
     canAnswer: info.can_answer,
     llm: info.llm,
+    webSearch: !!info.web_search,
     error,
     streaming,
 

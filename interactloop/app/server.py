@@ -37,7 +37,11 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
 
     @app.get("/api/info")
     async def info() -> dict:
-        return {"llm": llm_label, "can_answer": convo.responder is not None}
+        return {
+            "llm": llm_label,
+            "can_answer": convo.responder is not None,
+            "web_search": bool(getattr(convo.responder, "web_search", False)),
+        }
 
     @app.get("/api/threads")
     async def threads() -> list[dict]:

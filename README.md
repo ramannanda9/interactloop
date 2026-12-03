@@ -30,6 +30,13 @@ interactloop serve --provider claude-code   # or anthropic | openai | openai-cod
 
 Open http://127.0.0.1:8765.
 
+**Web search.** With an Anthropic model (`anthropic` or `claude-code`) and agent-harness
+0.15 or later, the model can search the web when a question needs current information
+(news, prices, "this week"). The page shows what it's searching for, and every
+search-backed answer lists the sources its text cited. Each search is billed by
+Anthropic, and an answer can run up to 3 of them. Turn it off with
+`--no-web-search`. The model is always told today's date.
+
 ## How it works
 
 | Piece | What it does |
@@ -72,6 +79,7 @@ npm run build      # rebuild interactloop/app/static/ — commit it (CI checks i
 
 - [ ] Use interaction history across conversations ("you've already explored compounding")
       via the concept registry
-- [ ] Web-search grounding with sources on each item
+- [ ] Per-item sources (citations are kept per answer today)
+- [ ] Web search for OpenAI providers
 - [ ] More views: labeled picture, map, scatter/area charts, wide tables
 - [ ] Recall study vs a plain-text answer (does exploring beat reading?)

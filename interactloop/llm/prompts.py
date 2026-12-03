@@ -132,4 +132,21 @@ Rules:
   that item and don't repeat what's in DEEPER.already_answered_here. Followups for DEEPER
   answers are further questions about the same item.
 - Be accurate. If something is uncertain or contested, say so in a few words.
+- TODAY is the current date. Without a search you know nothing after your training data:
+  for "latest"/"today" questions, say what you knew as of then and that it may be stale.
 """.strip()
+
+# Appended to RESPOND_SYSTEM when the web search tool is available.
+SEARCH_RULES = """
+
+Web search:
+- You can search the web. Search when the answer depends on what is recent or changing:
+  news, "today"/"this week", prices, scores, releases, current officeholders, anything
+  after your training data. Don't search for stable knowledge (concepts, history, math,
+  code) or for replies about the conversation itself.
+- Search first, then write. Never announce it ("let me search", "I'll look that up"): the
+  page already shows that you're searching. Two or three focused searches are plenty.
+- Answer from what you found and say how current it is ("as of Tuesday's reports").
+  If sources disagree or look dated, say so. Never invent details the results don't give.
+- TODAY in the request is the current date; use it for "today", "this week", "latest".
+"""

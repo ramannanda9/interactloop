@@ -262,7 +262,11 @@ def test_http_endpoint_streams_ag_ui_sse(store) -> None:
     assert events[0]["type"] == "RUN_STARTED" and events[-1]["type"] == "RUN_FINISHED"
     assert any(e["type"] == "TEXT_MESSAGE_CONTENT" and "messageId" in e for e in events)
 
-    assert client.get("/api/info").json() == {"llm": "fake:model", "can_answer": True}
+    assert client.get("/api/info").json() == {
+        "llm": "fake:model",
+        "can_answer": True,
+        "web_search": False,
+    }
     assert client.get("/api/threads").json()[0]["id"] == "web"
     assert client.get("/api/threads/web").json()["turns"][0]["view"]["type"] == "steps"
     assert client.get("/api/threads/nope").json() == {"turns": [], "opened": []}
@@ -424,3 +428,108 @@ def test_diagram_nodes_and_sequence_messages_are_tappable(store) -> None:
     assert payload["DEEPER"]["item"] == "SYN"
     assert payload["DEEPER"]["inside"]["messages"] == ["SYN"]
     assert store.get("t1")["turns"][0]["view"]["edges"][0]["more"][0]["say"] == "Random numbers."
+
+
+class SearchingLLM:
+    """Reports server-tool events like agent-harness >= 0.15: a search, a pause, cited text."""
+
+    SERVER_TOOL_EVENTS = True
+
+    def __init__(self, answer: dict | None = None) -> None:
+        self.calls: list[dict] = []
+        self.answer = answer
+        self.cancelled = False
+
+    async def stream_complete(self, system, messages, **kwargs):
+        self.calls.append({"system": system, "messages": messages, "kwargs": kwargs})
+        emit = kwargs.get("on_event")
+        try:
+            if emit:
+                emit({"type": "tool_use", "name": "web_search", "input": {"query": "india news"}})
+                await asyncio.sleep(0.05)  # the search runs
+                emit({"type": "tool_result", "name": "web_search", "results": [{"url": "u"}]})
+                emit(
+                    {
+                        "type": "citation",
+                        "url": "https://a.example/1",
+                        "title": "A",
+                        "cited_text": "x",
+                    }
+                )
+            yield "The bill passed. "
+            if emit:
+                emit(
+                    {
+                        "type": "citation",
+                        "url": "https://a.example/1",
+                        "title": "A",
+                        "cited_text": "y",
+                    }
+                )
+                emit(
+                    {
+                        "type": "citation",
+                        "url": "https://b.example/2",
+                        "title": "",
+                        "cited_text": "z",
+                    }
+                )
+            yield "Both houses voted.\n" + VIEW_MARKER + "\n"
+            yield json.dumps(self.answer or {"followups": []})
+            if emit:
+                emit({"type": "stop", "reason": "end_turn"})
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+
+
+def test_web_search_shows_progress_then_keeps_cited_sources(store) -> None:
+    llm = SearchingLLM()
+    convo = Conversation(store, HarnessResponder(llm), clock=lambda: 1_764_720_000.0)
+    events = collect(convo, run_input(message="What's happening in India today?"))
+
+    call = llm.calls[0]
+    assert call["kwargs"]["tools"] == [
+        {"type": "web_search_20250305", "name": "web_search", "max_uses": 3}
+    ]
+    assert "Web search:" in call["system"]
+    assert json.loads(call["messages"][0]["content"])["TODAY"].endswith("2025")
+
+    order = [
+        "search"
+        if e.type.value == "STATE_DELTA" and deltas([e])[0]["path"].endswith("/searching")
+        else e.type.value
+        for e in events
+    ]
+    assert order.index("search") < order.index("TEXT_MESSAGE_CONTENT")  # shown during the pause
+    assert deltas(events)[1] == {"op": "add", "path": "/turns/0/searching", "value": "india news"}
+
+    turn = store.get("t1")["turns"][0]
+    assert turn["sources"] == [
+        {"url": "https://a.example/1", "title": "A"},
+        {"url": "https://b.example/2", "title": "https://b.example/2"},
+    ]
+    assert turn["searches"] == ["india news"] and "searching" not in turn
+
+
+def test_web_search_is_off_without_events_or_when_disabled(store) -> None:
+    plain = StreamingLLM(reply("A vaccine trains memory cells.", STEPS))
+    assert HarnessResponder(plain).web_search is False  # can't show sources: never search
+    llm = SearchingLLM()
+    collect(Conversation(store, HarnessResponder(llm, web_search=False)), run_input())
+    assert "tools" not in llm.calls[0]["kwargs"] and "Web search:" not in llm.calls[0]["system"]
+    assert "sources" not in store.get("t1")["turns"][0]
+
+
+def test_stopping_mid_search_cancels_the_model_call() -> None:
+    llm = SearchingLLM()
+    responder = HarnessResponder(llm)
+
+    async def go():
+        stream = responder.respond({"QUESTION": "news?"})
+        assert await anext(stream) == ("search", "india news")
+        await stream.aclose()  # the client went away while the search ran
+        await asyncio.sleep(0)
+
+    asyncio.run(go())
+    assert llm.cancelled

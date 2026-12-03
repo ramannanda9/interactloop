@@ -192,6 +192,8 @@ class Conversation:
                     yield TextMessageContentEvent(
                         type=EventType.TEXT_MESSAGE_CONTENT, message_id=message_id, delta=value
                     )
+                elif kind == "search":  # shown on the pending slot while the search runs
+                    yield _delta("add", f"{slot}/searching", value)
                 else:
                     answer = value
             yield TextMessageEndEvent(type=EventType.TEXT_MESSAGE_END, message_id=message_id)
@@ -219,6 +221,7 @@ class Conversation:
         """→ (JSON pointer of the new slot, what goes in it now, payload for the model)."""
         action = str(props.get("action") or "ask")
         context: dict[str, Any] = {
+            "TODAY": time.strftime("%A, %d %B %Y", time.localtime(self._now())),
             "CONVERSATION": _history(state),
             "OPENED": [_label_at(state, p) for p in state["opened"] if _label_at(state, p)],
         }
