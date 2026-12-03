@@ -109,8 +109,9 @@ class FakeLLM:
         else:
             say, view, follow = "A vaccine trains memory cells.", STEPS, ["Top follow-up?"]
         text = f"{say}\n{VIEW_MARKER}\n{json.dumps({'view': view, 'followups': follow})}"
+        pause = 0.05 if "slowly" in q else 0.005  # slow enough that Stop lands mid-answer anywhere
         for i in range(0, len(text), 12):
-            await asyncio.sleep(0.005)
+            await asyncio.sleep(pause)
             yield text[i : i + 12]
 
 
@@ -258,12 +259,16 @@ def test_full_interaction_loop(page, server) -> None:
 
 
 def test_stop_drops_the_half_written_answer(page) -> None:
-    page.fill("#input", "How do vaccines work?")
+    page.fill("#input", "Slowly: how do vaccines work?")
     page.keyboard.press("Enter")
     page.wait_for_selector(".caret")
     page.click(".send.stop")
     page.wait_for_function("() => !document.querySelector('.caret')", timeout=5000)
     page.wait_for_function("() => !document.getElementById('input').disabled", timeout=5000)
+    assert page.locator(".turn-wrap").count() == 0
+    page.wait_for_timeout(2500)  # past when the answer would have finished: nothing saved
+    page.reload()
+    page.wait_for_selector(".hello")
     assert page.locator(".turn-wrap").count() == 0
 
 
