@@ -270,3 +270,77 @@ def test_http_endpoint_streams_ag_ui_sse(store) -> None:
     assert '<div id="root">' in page
     asset = page.split('src="')[1].split('"')[0]
     assert asset.startswith("/assets/") and client.get(asset).status_code == 200
+
+
+CODE_STEPS = {
+    "view": {
+        "type": "steps",
+        "items": [
+            {
+                "label": "Make the key",
+                "detail": "A short secret list.",
+                "code": "q, n, m = 97, 4, 8\ns = keygen(q, n)",
+                "lang": "python",
+            },
+            {"label": "Publish", "detail": "Noisy equations."},
+        ],
+    },
+    "followups": [],
+}
+
+
+def test_plain_text_answer_needs_no_view_and_no_repair(store) -> None:
+    llm = StreamingLLM(
+        "You're right, 8 isn't prime.\n\nLWE doesn't need a prime modulus {mostly}.\n" + VIEW_MARKER
+    )
+    events = collect(Conversation(store, HarnessResponder(llm)), run_input())
+    streamed = "".join(e.delta for e in events if e.type.value == "TEXT_MESSAGE_CONTENT")
+    assert "{mostly}" in streamed  # braces inside prose stream normally
+    turn = store.get("t1")["turns"][0]
+    assert (
+        turn["say"] == "You're right, 8 isn't prime.\n\nLWE doesn't need a prime modulus {mostly}."
+    )
+    assert "view" not in turn and len(llm.calls) == 1
+
+
+def test_model_sees_recent_code_and_a_fix_points_at_it(store) -> None:
+    fixed = "q, n, m = 97, 4, 8\ns = keygen(q, n)\nA = rows(m, n)"
+    llm = StreamingLLM(
+        reply("Build it like this.", CODE_STEPS),
+        reply(
+            "Right: m was never used. It is the number of rows of A.",
+            {"code": fixed, "lang": "python", "fixes": "/turns/0/view/items/0"},
+        ),
+        reply("Again.", {"code": fixed, "fixes": "/turns/0/view/items/1"}),  # no code there
+    )
+    convo = Conversation(store, HarnessResponder(llm))
+    collect(convo, run_input())
+    collect(convo, run_input(message="it isn't even using m"))
+    payload = json.loads(llm.calls[1]["messages"][0]["content"])
+    assert payload["CODE"] == [
+        {
+            "at": "/turns/0/view/items/0",
+            "label": "Make the key",
+            "code": "q, n, m = 97, 4, 8\ns = keygen(q, n)",
+            "lang": "python",
+        }
+    ]
+    turn = store.get("t1")["turns"][1]
+    assert turn["code"] == fixed and turn["fixes"] == "/turns/0/view/items/0"
+    assert "view" not in turn
+
+    collect(convo, run_input(message="and again"))
+    payload = json.loads(llm.calls[2]["messages"][0]["content"])
+    assert payload["CODE"][0]["at"] == "/turns/1"  # newest first: the fix itself
+    assert payload["CONVERSATION"][1]["code"] == "shown below the text (a fix)"
+    assert "fixes" not in store.get("t1")["turns"][2]  # pointed at code that isn't there
+
+
+def test_text_opening_with_inline_code_still_streams(store) -> None:
+    llm = StreamingLLM(
+        "`m` is the number of rows of A, and it sets how many equations you publish.\n"
+        + VIEW_MARKER
+    )
+    events = collect(Conversation(store, HarnessResponder(llm)), run_input())
+    assert types(events).count("TEXT_MESSAGE_CONTENT") > 1
+    assert store.get("t1")["turns"][0]["say"].startswith("`m` is the number")

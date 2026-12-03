@@ -6,7 +6,8 @@ model can act on when it retries. The client renders exactly these shapes.
 
 Tappable things (steps, events, rows, parts, cards, chart notes) all share one shape:
 {"label": short, "detail": 1-2 sentences}. Tapping shows the detail; "go deeper" asks
-for a nested answer that is stored under the item as "deeper".
+for a nested answer that is stored in the item's "more" list. An answer may also have
+no view at all: text, and optionally a code block.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ VIEW_TYPES = ("steps", "timeline", "compare", "tree", "chart", "whatif", "cards"
 
 MAX_LABEL = 60
 MAX_DETAIL = 320
-MAX_SAY = 400
+MAX_SAY = 1500  # a few short paragraphs when there is no view
 MAX_ITEMS = 8
 MAX_FOLLOWUPS = 3
 MAX_SERIES = 3  # categorical palette validates all-pairs for 3 slots
@@ -37,14 +38,26 @@ class ViewError(ValueError):
 
 
 def validate_answer(data: dict[str, Any]) -> dict[str, Any]:
-    """`{"view": {...}, "followups": [...]}` → normalized copy, or ViewError."""
+    """`{"view"?, "code"?, "lang"?, "fixes"?, "followups"?}` → normalized copy, or ViewError.
+
+    A view is optional: talk when talking is enough. `code` is a snippet shown under the
+    text; `fixes` names the earlier code it corrects (a state path, checked by the caller).
+    """
     if not isinstance(data, dict):
         raise ViewError("expected a JSON object")
-    view = validate_view(data.get("view"))
-    followups = [_text(f, "followup", 90) for f in (data.get("followups") or []) if str(f).strip()][
-        :MAX_FOLLOWUPS
-    ]
-    return {"view": view, "followups": followups}
+    out: dict[str, Any] = {}
+    if data.get("view") is not None:
+        out["view"] = validate_view(data["view"])
+    if data.get("code"):
+        out["code"] = _code(data["code"], "code")
+        if data.get("lang"):
+            out["lang"] = _opt_text(data["lang"], 20).lower()
+        if isinstance(data.get("fixes"), str) and data["fixes"].strip():
+            out["fixes"] = data["fixes"].strip()[:200]
+    out["followups"] = [
+        _text(f, "followup", 90) for f in (data.get("followups") or []) if str(f).strip()
+    ][:MAX_FOLLOWUPS]
+    return out
 
 
 def validate_view(view: Any) -> dict[str, Any]:
@@ -61,10 +74,11 @@ def validate_view(view: Any) -> dict[str, Any]:
 
 
 def clean_say(text: str) -> str:
-    """The streamed line: plain text, bounded."""
-    text = re.sub(r"\s+", " ", text).strip()
+    """The streamed text: plain paragraphs (blank-line separated), bounded."""
+    paras = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\n\s*\n", text)]
+    text = "\n\n".join(p for p in paras if p)
     if not text:
-        raise ViewError("the answer line before the view is empty")
+        raise ViewError("the answer text before the marker is empty")
     return text[:MAX_SAY]
 
 

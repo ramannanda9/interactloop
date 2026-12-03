@@ -53,8 +53,15 @@
   .ask { align-self: flex-end; max-width: 85%; background: var(--user); color: #fff; padding: 8px 13px;
     border-radius: 16px 16px 4px 16px; white-space: pre-wrap; }
   .turn { display: flex; flex-direction: column; gap: 12px; }
-  .say { font-size: 19px; line-height: 1.45; letter-spacing: -.01em; margin: 0; }
+  .say { font-size: 19px; line-height: 1.45; letter-spacing: -.01em; margin: 0; white-space: pre-line; }
   .say.small { font-size: 16px; }
+  .say code { font: .85em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
+    border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; }
+  .fixnote { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
+  .answer-code { margin-top: 2px; }
+  .code .line { display: block; }
+  .code .line.changed { background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent);
+    margin: 0 -14px; padding: 0 14px; }
   .caret::after { content: ""; display: inline-block; width: 8px; height: 1em; margin-left: 2px;
     vertical-align: -2px; background: var(--accent); animation: blink 1s steps(2) infinite; }
   @keyframes blink { 50% { opacity: 0; } }

@@ -50,12 +50,19 @@ export interface WhatIf {
 
 export type View = Steps | Cards | Timeline | Tree | Compare | Chart | WhatIf;
 
-/** A turn, or an answer stored under an item. `pending` while it streams. */
+/**
+ * A turn, or an answer stored under an item. `pending` while it streams. The view is
+ * optional (talk when talking is enough); `code` is a snippet under the text, and
+ * `fixes` is the path of the earlier code it corrects.
+ */
 export interface Answer {
   id: string;
   ask?: string;
   say: string;
   view?: View;
+  code?: string;
+  lang?: string;
+  fixes?: string;
   followups?: string[];
   pending?: boolean;
 }

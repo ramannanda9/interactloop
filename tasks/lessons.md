@@ -19,3 +19,12 @@
   for a question, not a replacement for one. Things that open must close.
 - **Rule:** Browser checks should exercise the reverse of each action (collapse, reload) and the
   typed variant of each shortcut, not only the click path.
+
+## 2026-12-03 — A mandatory view turned every reply into boxes
+- **Mistake:** Required a view on every answer, so "8 isn't prime" became five cards and a
+  code correction became a steps list. That's still a wall of text, only boxed. The model
+  also saw only labels from earlier turns, never the code itself, so it couldn't fix that code.
+- **Rule:** Structure is chosen per reply, never forced. Conversation (corrections,
+  clarifications, short facts) stays conversation; a view earns its place by showing a shape.
+- **Rule:** The model must see whatever it may be asked to change (full recent code, not an
+  outline), and a fix should show up *against* the original, not as a new artifact.

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { changedLines } from "./diff";
 import { niceTicks, tickFormat, withUnit } from "./format";
 import { parseFormula } from "./formula";
 import { explored, get, turnOf } from "./paths";
@@ -61,5 +62,16 @@ describe("paths", () => {
   it("resolves pointers and turns", () => {
     expect(get(state, "/turns/0/view/items/1/label")).toBe("c");
     expect(turnOf("/turns/12/view/items/0")).toBe("/turns/12");
+  });
+});
+
+describe("changedLines", () => {
+  it("marks only edited and added lines", () => {
+    const before = "q, n = 97, 4\ns = make(q, n)\nprint(s)";
+    const after = "q, n, m = 97, 4, 8\ns = make(q, n)\nA = rows(m)\nprint(s)";
+    expect([...changedLines(before, after)]).toEqual([0, 2]);
+  });
+  it("is empty for identical code and ignores trailing spaces", () => {
+    expect(changedLines("a\nb", "a  \nb").size).toBe(0);
   });
 });

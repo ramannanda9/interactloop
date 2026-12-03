@@ -1,10 +1,13 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import { changedLines } from "../lib/diff";
+import { get } from "../lib/paths";
 import { useLoop } from "../loop";
 import type { Answer as AnswerT } from "../types";
+import { CodeBlock } from "./CodeBlock";
 import { View } from "./View";
 
 /**
- * A line + its view + follow-ups. `path` is the slot: /turns/i, or …/more/k under an item.
+ * Text, then a view and/or code when the answer has them, then follow-ups. `path` is the slot: /turns/i, or …/more/k under an item.
  * `itemPath` is set for answers about an item; their follow-ups stay with that item.
  */
 export function Answer({
@@ -41,12 +44,13 @@ export function Answer({
         className={`say${itemPath ? " small" : ""}${slot.pending ? " caret" : ""}`}
         data-path={path}
       >
-        {say}
+        {withInlineCode(say)}
       </p>
       {slot.pending ? (
         <div className="skeleton" />
       ) : (
         <>
+          {slot.code && <Code slot={slot} />}
           {slot.view && <View view={slot.view} path={`${path}/view`} />}
           {last && !!slot.followups?.length && (
             <div className="followups">
@@ -66,4 +70,32 @@ export function Answer({
       )}
     </div>
   );
+}
+
+/** An answer's own code. A fix to earlier code names what it fixes and marks changed lines. */
+function Code({ slot }: { slot: AnswerT }) {
+  const { state } = useLoop();
+  const original = slot.fixes ? (get(state, slot.fixes) as { code?: string; label?: string; ask?: string }) : undefined;
+  const changed = useMemo(
+    () => (original?.code ? changedLines(original.code, slot.code!) : undefined),
+    [original?.code, slot.code],
+  );
+  const name = original?.label ?? original?.ask;
+  return (
+    <div className="answer-code">
+      {original?.code && (
+        <p className="fixnote">
+          Fixed{name ? ` “${name}”` : ""}
+          {changed?.size ? ` · ${changed.size} line${changed.size === 1 ? "" : "s"} changed` : ""}
+        </p>
+      )}
+      <CodeBlock code={slot.code!} lang={slot.lang} changed={changed} />
+    </div>
+  );
+}
+
+/** `name` in the text renders as code; an unclosed backtick (mid-stream) stays as typed. */
+function withInlineCode(text: string) {
+  const parts = text.split(/`([^`\n]+)`/);
+  return parts.length === 1 ? text : parts.map((p, i) => (i % 2 ? <code key={i}>{p}</code> : p));
 }

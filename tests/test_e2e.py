@@ -66,6 +66,14 @@ class FakeLLM:
             asked = payload["DEEPER"].get("question")
             say = f"About {payload['DEEPER']['item']}: " + (asked or "one level deeper") + "."
             view, follow = CARDS, ["Nested follow-up?"]
+        elif "using x" in q:  # a correction: text only, plus a fix to the earlier code
+            fix = {"code": "x = 1\nx += 1\nprint(x)", "lang": "python"}
+            fix["fixes"] = "/turns/0/view/items/0"
+            text = f"Right, x never changed.\n\nNow it does.\n{VIEW_MARKER}\n{json.dumps(fix)}"
+            for i in range(0, len(text), 12):
+                await asyncio.sleep(0.005)
+                yield text[i : i + 12]
+            return
         elif "temperature" in q:
             say, view, follow = "It warmed about a degree.", CHART, []
         elif "invest" in q:
@@ -203,10 +211,18 @@ def test_full_interaction_loop(page, server) -> None:
     slider.fill("10")
     assert page.locator(".out .big").last.inner_text() == "$110"
 
+    # A correction is just text (paragraphs kept) and the fixed code, changed line marked.
+    ask(page, "It isn't using x?")
+    fix = page.locator(".turn-wrap").last
+    assert fix.locator(".view").count() == 0
+    assert fix.locator(".say").inner_text() == "Right, x never changed.\n\nNow it does."
+    assert fix.locator(".fixnote").inner_text() == "Fixed “Antigen shown” · 1 line changed"
+    assert fix.locator(".line.changed").all_inner_texts() == ["x += 1\n"]
+
     # Reload: the thread comes back, explored items open.
     page.reload()
     page.wait_for_selector(".turn-wrap")
-    assert page.locator(".turn-wrap").count() == 4
+    assert page.locator(".turn-wrap").count() == 5
     assert item(page, "/turns/0/view/items/0").get_attribute("class") == "item open"
 
 

@@ -4,7 +4,14 @@ from __future__ import annotations
 
 import pytest
 
-from interactloop.views import ViewError, check_formula, evaluate, validate_answer, validate_view
+from interactloop.views import (
+    ViewError,
+    check_formula,
+    clean_say,
+    evaluate,
+    validate_answer,
+    validate_view,
+)
 
 ITEM = {"label": "Mix", "detail": "Combine the two."}
 
@@ -130,3 +137,21 @@ def test_items_may_carry_code_with_whitespace_kept() -> None:
         validate_view({"type": "steps", "items": [{**ITEM, "code": "x = 1\n" * 41}]})
     with pytest.raises(ViewError, match="must be a string"):
         validate_view({"type": "cards", "items": [{**ITEM, "code": ["x"]}]})
+
+
+def test_a_view_is_optional_and_answers_may_carry_code() -> None:
+    assert validate_answer({}) == {"followups": []}
+    out = validate_answer({"code": "x = 1\n", "lang": "Python", "fixes": " /turns/0/view/items/0 "})
+    assert out == {
+        "code": "x = 1",
+        "lang": "python",
+        "fixes": "/turns/0/view/items/0",
+        "followups": [],
+    }
+    assert "fixes" not in validate_answer({"fixes": "/turns/0"})  # nothing to fix with
+
+
+def test_text_keeps_paragraphs_but_not_ragged_whitespace() -> None:
+    assert clean_say("  You're right.\n  It isn't  used.\n\n\n Here's the fix. ") == (
+        "You're right. It isn't used.\n\nHere's the fix."
+    )

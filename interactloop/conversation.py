@@ -1,11 +1,14 @@
-"""The interaction loop: ask → a line + a view → poke at it → it goes deeper in place.
+"""The interaction loop: ask → an answer (text, and a view when one helps) → poke at it →
+it goes deeper in place.
 
 Each run speaks AG-UI (https://docs.ag-ui.com): the thread's state is a JSON document
 `{"turns": [...], "opened": [...]}`. A run sends a STATE_SNAPSHOT, a STATE_DELTA that
 adds a pending slot, streams the spoken line as TEXT_MESSAGE_* events, then a
 STATE_DELTA that fills the slot with the validated view. Questions about an item ("go deeper", or anything
 typed in the item's own box) append to that item's `more` list
-(`.../items/2/more/0`), so depth grows where it was asked.
+(`.../items/2/more/0`), so depth grows where it was asked. An answer can carry code; when
+it corrects code shown earlier, `fixes` holds that code's path so the client can mark the
+changed lines.
 
 Threads persist in one local SQLite file. Nothing here knows about any one LLM: a
 responder only has to yield ("say", delta)* then ("answer", {...}).
@@ -42,6 +45,8 @@ MAX_OPENED = 12
 MAX_QUESTION = 2000
 MAX_SELECTION = 300
 MAX_ITEM_QUESTION = 500
+CODE_TURNS = 2  # recent turns whose code the model sees in full
+MAX_CODE_CONTEXT = 8000  # characters of earlier code per request
 
 # A tappable item: one of the lists a view is made of, at any nesting depth.
 _ITEM_PATH = re.compile(r"^/turns/\d+(?:/view|/(?:more|items|rows|children|notes)/\d+)*$")
@@ -145,6 +150,8 @@ class Conversation:
             if answer is None:
                 raise RunError("the model returned no answer")
 
+            if answer.get("fixes") and not _has_code(state, answer["fixes"]):
+                answer = {k: v for k, v in answer.items() if k != "fixes"}
             done = {**entry, **answer}
             _set(state, slot, done)
             self.store.put(thread_id, state, self._now())
@@ -163,10 +170,13 @@ class Conversation:
     ) -> tuple[str, dict[str, Any], dict[str, Any]]:
         """→ (JSON pointer of the new slot, what goes in it now, payload for the model)."""
         action = str(props.get("action") or "ask")
-        context = {
+        context: dict[str, Any] = {
             "CONVERSATION": _history(state),
             "OPENED": [_label_at(state, p) for p in state["opened"] if _label_at(state, p)],
         }
+        first = str(props.get("path") or "") if action == "deeper" else ""
+        if code := _code_context(state, first):
+            context["CODE"] = code
         if action == "deeper":
             path = str(props.get("path") or "")
             item = _item_at(state, path)
@@ -287,10 +297,62 @@ def _history(state: dict) -> list[dict[str, Any]]:
 
 
 def _summary(answer: dict) -> dict[str, Any]:
-    out: dict[str, Any] = {"answered": answer["say"], "showed": _outline(answer["view"])}
+    out: dict[str, Any] = {"answered": answer["say"]}
     if answer.get("ask"):
         out = {"asked": answer["ask"], **out}
+    if answer.get("view"):
+        out["showed"] = _outline(answer["view"])
+    if answer.get("code"):
+        out["code"] = "shown below the text" + (" (a fix)" if answer.get("fixes") else "")
     return out
+
+
+def _code_nodes(node: Any, path: str) -> list[tuple[str, dict]]:
+    """Every answer or item under `path` that shows code, in reading order."""
+    found: list[tuple[str, dict]] = []
+    if isinstance(node, list):
+        for i, child in enumerate(node):
+            found += _code_nodes(child, f"{path}/{i}")
+    elif isinstance(node, dict):
+        if isinstance(node.get("code"), str):
+            found.append((path, node))
+        for key in ("view", "more", *_ITEM_LISTS):
+            if key in node:
+                found += _code_nodes(node[key], f"{path}/{key}")
+    return found
+
+
+def _code_context(state: dict, item_path: str = "") -> list[dict[str, Any]]:
+    """Code shown recently, newest first, so the model can refer to it and fix it. The
+    tapped item's turn always comes first: its code is what the question is about."""
+    turns = list(range(len(state["turns"])))[-CODE_TURNS:][::-1]
+    if item_path:
+        here = int(item_path.split("/")[2])
+        turns = [here, *(t for t in turns if t != here)]
+    out, budget = [], MAX_CODE_CONTEXT
+    for t in turns:
+        nodes = _code_nodes(state["turns"][t], f"/turns/{t}")
+        nodes.sort(key=lambda pn: pn[0] != item_path)
+        for path, node in nodes:
+            if len(node["code"]) > budget:
+                continue
+            budget -= len(node["code"])
+            label = node.get("label") or node.get("ask") or node.get("say", "")[:60]
+            entry = {"at": path, "label": label, "code": node["code"]}
+            if node.get("lang"):
+                entry["lang"] = node["lang"]
+            out.append(entry)
+    return out
+
+
+def _has_code(state: dict, path: str) -> bool:
+    if not path.startswith("/turns/"):
+        return False
+    try:
+        node = _resolve(state, path)
+    except RunError:
+        return False
+    return isinstance(node, dict) and isinstance(node.get("code"), str)
 
 
 def _outline(view: dict) -> dict[str, Any]:

@@ -1,13 +1,15 @@
 # interactloop
 
-Talk to an LLM without getting a wall of text back. Every answer is **one short line plus
-something you can explore**: steps to tap through, a comparison table, a chart, a timeline,
-a tree of parts, or sliders to play "what if". Tap any piece to open it, then ask about it in
+Talk to an LLM without getting a wall of text back. When an answer has a shape, it comes as
+**a short line plus something you can explore**: steps to tap through, a comparison table,
+a chart, a timeline, a tree of parts, or sliders to play "what if". When talking is enough
+(a correction, a quick fact), it's just a few sentences, and fixed code comes back with the
+changed lines marked against what it fixes. Tap any piece to open it, then ask about it in
 your own words (or just "go deeper"): the answer grows right there, under that piece. Select
 any words to ask what they mean.
 
 ```
-ask ─▶ a line (streams in) + a view ─▶ tap / drag / select ─▶ it goes deeper in place ─┐
+ask ─▶ text (streams in) + a view if it helps ─▶ tap / drag / select ─▶ it goes deeper in place ─┐
  ▲                                                                                     │
  └──────────────────── follow-ups, built on what you've already opened ◀───────────────┘
 ```
@@ -57,7 +59,8 @@ npm run build      # rebuild interactloop/app/static/ — commit it (CI checks i
 
 ## Design rules
 
-1. **Show, then let them poke.** One line answers; the view is for exploring, not reading.
+1. **Talk by default, show when it helps.** A view only when the answer has a shape; it's
+   for exploring, not decoration. Never force a reply into one.
 2. **Small catalog, the LLM fills it.** Layout is never generated; every view is validated.
 3. **Depth grows where it was asked.** Questions about an item nest under it, not at the bottom.
 4. **Interest is a quiet signal.** What someone opens shapes the next answer; no quizzes, no scores.
