@@ -1,0 +1,132 @@
+"""The view catalog: good payloads normalize, bad ones fail with fixable messages."""
+
+from __future__ import annotations
+
+import pytest
+
+from interactloop.views import ViewError, check_formula, evaluate, validate_answer, validate_view
+
+ITEM = {"label": "Mix", "detail": "Combine the two."}
+
+
+def test_steps_keep_known_keys_only() -> None:
+    v = validate_view({"type": "Steps", "title": "How", "items": [{**ITEM, "junk": 1}], "x": 2})
+    assert v == {"type": "steps", "title": "How", "items": [ITEM]}
+
+
+@pytest.mark.parametrize(
+    "view, message",
+    [
+        ({"type": "poem"}, "view.type must be one of"),
+        ({"type": "steps", "items": []}, "non-empty"),
+        ({"type": "steps", "items": [ITEM] * 9}, "at most 8"),
+        ({"type": "steps", "items": [{"label": "x" * 61, "detail": "d"}]}, "items[0].label"),
+        ({"type": "steps", "items": [{"label": "x"}]}, "items[0].detail is required"),
+        ({"type": "compare", "columns": ["A"], "rows": [ITEM]}, "2-4"),
+        (
+            {"type": "compare", "columns": ["A", "B"], "rows": [{**ITEM, "cells": ["1"]}]},
+            "exactly 2",
+        ),
+        ({"type": "timeline", "items": [ITEM]}, "items[0].when"),
+    ],
+)
+def test_rejections_say_what_to_fix(view, message) -> None:
+    with pytest.raises(ViewError, match=message.replace("[", r"\[").replace("]", r"\]")):
+        validate_view(view)
+
+
+def test_tree_children_and_compare_cells() -> None:
+    tree = validate_view({"type": "tree", "root": "Cell", "items": [{**ITEM, "children": [ITEM]}]})
+    assert tree["items"][0]["children"] == [ITEM]
+    cmp = validate_view(
+        {"type": "compare", "columns": ["A", "B"], "rows": [{**ITEM, "cells": ["1", "2"]}]}
+    )
+    assert cmp["rows"][0]["cells"] == ["1", "2"]
+
+
+def test_line_chart_sorts_and_coerces_numbers() -> None:
+    v = validate_view(
+        {
+            "type": "chart",
+            "kind": "line",
+            "x_label": "Year",
+            "y_label": "$",
+            "series": [{"name": "A", "points": [[2, "4.5"], [1, 3]]}],
+            "notes": [{"x": "2", "label": "Peak", "detail": "Highest."}],
+        }
+    )
+    assert v["series"][0]["points"] == [[1, 3], [2, 4.5]]
+    assert v["notes"][0]["x"] == 2
+
+
+def test_chart_limits() -> None:
+    series = [{"name": str(i), "points": [[0, 1], [1, 2]]} for i in range(4)]
+    with pytest.raises(ViewError, match="at most 3 series"):
+        validate_view({"type": "chart", "x_label": "x", "y_label": "y", "series": series})
+    with pytest.raises(ViewError, match="must be a number"):
+        validate_view(
+            {
+                "type": "chart",
+                "x_label": "x",
+                "y_label": "y",
+                "series": [{"name": "a", "points": [["jan", 1], [1, 2]]}],
+            }
+        )
+
+
+WHATIF = {
+    "type": "whatif",
+    "params": [
+        {"name": "rate", "label": "Rate", "min": 0, "max": 10, "value": 5, "unit": "%"},
+        {"name": "years", "label": "Years", "min": 1, "max": 40, "step": 1, "value": 10},
+    ],
+    "formula": "1000 * (1 + rate/100) ** years",
+    "output": {"label": "Balance", "unit": "$"},
+}
+
+
+def test_whatif_validates_and_evaluates() -> None:
+    v = validate_view(WHATIF)
+    assert v["params"][0]["step"] == 0.1
+    assert evaluate(v["formula"], {"rate": 10, "years": 1}) == pytest.approx(1100)
+
+
+@pytest.mark.parametrize(
+    "formula, message",
+    [
+        ("__import__('os')", "may only"),
+        ("rate.real", "may only"),
+        ("speed * 2", "not a param name"),
+        ("'a' * 3", "only contain numbers"),
+        ("[rate]", "may only"),
+        ("sqrt(rate, key=1)", "may only call"),
+    ],
+)
+def test_formula_whitelist(formula, message) -> None:
+    with pytest.raises(ViewError, match=message):
+        check_formula(formula, {"rate"})
+
+
+def test_formula_must_hold_over_the_whole_slider_range() -> None:
+    with pytest.raises(ViewError, match="fails"):
+        validate_view({**WHATIF, "formula": "1000 / (rate - 0)"})  # rate=0 → division by zero
+    with pytest.raises(ViewError, match="non-finite|fails"):
+        evaluate("10 ** 10 ** 10", {})  # float pow overflows instead of hanging
+
+
+def test_answer_caps_followups() -> None:
+    out = validate_answer({"view": {"type": "cards", "items": [ITEM]}, "followups": list("abcd")})
+    assert out["followups"] == ["a", "b", "c"]
+
+
+def test_items_may_carry_code_with_whitespace_kept() -> None:
+    code = "\n\nclass Head(nn.Module):\n\tdef forward(self, x):   \n        return x\n\n"
+    v = validate_view({"type": "steps", "items": [{**ITEM, "code": code, "lang": "Python"}]})
+    assert v["items"][0]["code"] == (
+        "class Head(nn.Module):\n    def forward(self, x):\n        return x"
+    )
+    assert v["items"][0]["lang"] == "python"
+    with pytest.raises(ViewError, match="under 40 lines"):
+        validate_view({"type": "steps", "items": [{**ITEM, "code": "x = 1\n" * 41}]})
+    with pytest.raises(ViewError, match="must be a string"):
+        validate_view({"type": "cards", "items": [{**ITEM, "code": ["x"]}]})

@@ -1,0 +1,344 @@
+"""The interaction loop: ask → a line + a view → poke at it → it goes deeper in place.
+
+Each run speaks AG-UI (https://docs.ag-ui.com): the thread's state is a JSON document
+`{"turns": [...], "opened": [...]}`. A run sends a STATE_SNAPSHOT, a STATE_DELTA that
+adds a pending slot, streams the spoken line as TEXT_MESSAGE_* events, then a
+STATE_DELTA that fills the slot with the validated view. Questions about an item ("go deeper", or anything
+typed in the item's own box) append to that item's `more` list
+(`.../items/2/more/0`), so depth grows where it was asked.
+
+Threads persist in one local SQLite file. Nothing here knows about any one LLM: a
+responder only has to yield ("say", delta)* then ("answer", {...}).
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import sqlite3
+import time
+import uuid
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any, Protocol
+
+from ag_ui.core import (
+    BaseEvent,
+    EventType,
+    RunAgentInput,
+    RunErrorEvent,
+    RunFinishedEvent,
+    RunStartedEvent,
+    StateDeltaEvent,
+    StateSnapshotEvent,
+    TextMessageContentEvent,
+    TextMessageEndEvent,
+    TextMessageStartEvent,
+)
+
+HISTORY_TURNS = 6
+MAX_OPENED = 12
+MAX_QUESTION = 2000
+MAX_SELECTION = 300
+MAX_ITEM_QUESTION = 500
+
+# A tappable item: one of the lists a view is made of, at any nesting depth.
+_ITEM_PATH = re.compile(r"^/turns/\d+(?:/view|/(?:more|items|rows|children|notes)/\d+)*$")
+_ITEM_LISTS = {"items", "rows", "children", "notes"}
+
+
+class Responder(Protocol):
+    def respond(self, payload: dict[str, Any]) -> AsyncIterator[tuple[str, Any]]: ...
+
+
+class RunError(ValueError):
+    """Bad input for a run (shown to the person, not a crash)."""
+
+
+# ── storage ───────────────────────────────────────────────────────────────────
+
+
+class ThreadStore:
+    def __init__(self, path: str | Path) -> None:
+        self._db = sqlite3.connect(str(path), check_same_thread=False)
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS threads ("
+            " id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, updated REAL NOT NULL)"
+        )
+        self._db.commit()
+
+    def get(self, thread_id: str) -> dict[str, Any]:
+        row = self._db.execute("SELECT state FROM threads WHERE id = ?", (thread_id,)).fetchone()
+        return json.loads(row[0]) if row else empty_state()
+
+    def put(self, thread_id: str, state: dict[str, Any], now: float) -> None:
+        title = state["turns"][0]["ask"][:80] if state["turns"] else "New conversation"
+        self._db.execute(
+            "INSERT INTO threads (id, title, state, updated) VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(id) DO UPDATE SET title = excluded.title, state = excluded.state,"
+            " updated = excluded.updated",
+            (thread_id, title, json.dumps(state), now),
+        )
+        self._db.commit()
+
+    def list(self, limit: int = 30) -> list[dict[str, Any]]:
+        rows = self._db.execute(
+            "SELECT id, title, updated FROM threads ORDER BY updated DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [{"id": i, "title": t, "updated": u} for i, t, u in rows]
+
+    def close(self) -> None:
+        self._db.close()
+
+
+def empty_state() -> dict[str, Any]:
+    return {"turns": [], "opened": []}
+
+
+# ── the loop ──────────────────────────────────────────────────────────────────
+
+
+class Conversation:
+    def __init__(self, store: ThreadStore, responder: Responder | None, clock=time.time) -> None:
+        self.store = store
+        self.responder = responder
+        self._now = clock
+
+    async def run(self, inp: RunAgentInput) -> AsyncIterator[BaseEvent]:
+        """One AG-UI run. Always ends with RUN_FINISHED or RUN_ERROR."""
+        thread_id, run_id = inp.thread_id, inp.run_id
+        yield RunStartedEvent(type=EventType.RUN_STARTED, thread_id=thread_id, run_id=run_id)
+        state = self.store.get(thread_id)
+        yield StateSnapshotEvent(type=EventType.STATE_SNAPSHOT, snapshot=state)
+
+        pending: str | None = None
+        try:
+            if self.responder is None:
+                raise RunError(
+                    "No LLM is configured. Restart with `interactloop serve --provider …`."
+                )
+            props = inp.forwarded_props if isinstance(inp.forwarded_props, dict) else {}
+            _note_opened(state, props.get("opened"))
+            slot, entry, payload = self._plan(state, inp, props)
+
+            parent = slot.rpartition("/")[0]
+            if not _exists(state, parent):  # an item's first question creates its list
+                _set(state, parent, [])
+                yield _delta("add", parent, [])
+                pending = parent
+            yield _delta("add", slot, {**entry, "pending": True})
+            pending = pending or slot
+            message_id = f"msg-{run_id}"
+            yield TextMessageStartEvent(
+                type=EventType.TEXT_MESSAGE_START, message_id=message_id, role="assistant"
+            )
+            answer = None
+            async for kind, value in self.responder.respond(payload):
+                if kind == "say":
+                    yield TextMessageContentEvent(
+                        type=EventType.TEXT_MESSAGE_CONTENT, message_id=message_id, delta=value
+                    )
+                else:
+                    answer = value
+            yield TextMessageEndEvent(type=EventType.TEXT_MESSAGE_END, message_id=message_id)
+            if answer is None:
+                raise RunError("the model returned no answer")
+
+            done = {**entry, **answer}
+            _set(state, slot, done)
+            self.store.put(thread_id, state, self._now())
+            pending = None
+            yield _delta("replace", slot, done)
+            yield RunFinishedEvent(type=EventType.RUN_FINISHED, thread_id=thread_id, run_id=run_id)
+        except Exception as exc:  # noqa: BLE001 — every failure must reach the client
+            if pending is not None:
+                yield _delta("remove", pending)
+            yield RunErrorEvent(type=EventType.RUN_ERROR, message=_describe(exc))
+
+    # ── building the request ──────────────────────────────────────────────────
+
+    def _plan(
+        self, state: dict, inp: RunAgentInput, props: dict
+    ) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        """→ (JSON pointer of the new slot, what goes in it now, payload for the model)."""
+        action = str(props.get("action") or "ask")
+        context = {
+            "CONVERSATION": _history(state),
+            "OPENED": [_label_at(state, p) for p in state["opened"] if _label_at(state, p)],
+        }
+        if action == "deeper":
+            path = str(props.get("path") or "")
+            item = _item_at(state, path)
+            question = re.sub(r"\s+", " ", str(props.get("question") or "")).strip()
+            question = question[:MAX_ITEM_QUESTION]
+            turn = state["turns"][int(path.split("/")[2])]
+            more = item.get("more") or []
+            deeper: dict[str, Any] = {
+                "item": item["label"],
+                "detail": item["detail"],
+                "inside": _outline(_resolve(state, path[: path.rindex("/view") + 5])),
+                "original_question": turn["ask"],
+                "already_answered_here": [_summary(m) for m in more],
+            }
+            entry: dict[str, Any] = {"id": _id(), "say": ""}
+            if question:
+                deeper["question"] = entry["ask"] = question
+            return f"{path}/more/{len(more)}", entry, {**context, "DEEPER": deeper}
+
+        if action == "explain":
+            text = _clean(props.get("text"), MAX_SELECTION)
+            path = str(props.get("path") or "")
+            where = ""
+            if path:
+                turn = state["turns"][int(_item_or_turn(state, path).split("/")[2])]
+                where = f" (in the answer to “{turn['ask']}”)"
+            ask = f"What does “{text}” mean here?"
+            payload = {**context, "QUESTION": ask + where}
+        else:
+            ask = _clean(_last_user_text(inp), MAX_QUESTION)
+            payload = {**context, "QUESTION": ask}
+
+        slot = f"/turns/{len(state['turns'])}"
+        return slot, {"id": _id(), "ask": ask, "say": ""}, payload
+
+
+# ── state helpers ─────────────────────────────────────────────────────────────
+
+
+def _delta(op: str, path: str, value: Any = None) -> StateDeltaEvent:
+    patch: dict[str, Any] = {"op": op, "path": path}
+    if op != "remove":
+        patch["value"] = copy.deepcopy(value)
+    return StateDeltaEvent(type=EventType.STATE_DELTA, delta=[patch])
+
+
+def _exists(state: dict, path: str) -> bool:
+    try:
+        _resolve(state, path)
+    except RunError:
+        return False
+    return True
+
+
+def _resolve(state: dict, path: str) -> Any:
+    node: Any = state
+    for part in path.strip("/").split("/"):
+        if isinstance(node, list):
+            if not part.isdigit() or int(part) >= len(node):
+                raise RunError(f"nothing at {path}")
+            node = node[int(part)]
+        elif isinstance(node, dict) and part in node:
+            node = node[part]
+        else:
+            raise RunError(f"nothing at {path}")
+    return node
+
+
+def _set(state: dict, path: str, value: Any) -> None:
+    parent_path, _, key = path.rpartition("/")
+    parent = _resolve(state, parent_path) if parent_path else state
+    if isinstance(parent, list):
+        idx = int(key)
+        if idx == len(parent):
+            parent.append(value)
+        else:
+            parent[idx] = value
+    else:
+        parent[key] = value
+
+
+def _item_at(state: dict, path: str) -> dict:
+    if not _ITEM_PATH.match(path) or path.rsplit("/", 2)[-2] not in _ITEM_LISTS:
+        raise RunError(f"not a tappable item: {path!r}")
+    item = _resolve(state, path)
+    if not isinstance(item, dict) or "label" not in item or "detail" not in item:
+        raise RunError(f"not a tappable item: {path!r}")
+    return item
+
+
+def _item_or_turn(state: dict, path: str) -> str:
+    if re.fullmatch(r"/turns/\d+", path):
+        _resolve(state, path)
+        return path
+    _item_at(state, path)
+    return path
+
+
+def _label_at(state: dict, path: str) -> str | None:
+    try:
+        return _item_at(state, path)["label"]
+    except RunError:
+        return None
+
+
+def _note_opened(state: dict, paths: Any) -> None:
+    """Items the person tapped open since the last run — the quiet signal of interest."""
+    if not isinstance(paths, list):
+        return
+    for p in paths:
+        if isinstance(p, str) and p not in state["opened"] and _label_at(state, p):
+            state["opened"].append(p)
+    del state["opened"][:-MAX_OPENED]
+
+
+def _history(state: dict) -> list[dict[str, Any]]:
+    return [_summary(turn) for turn in state["turns"][-HISTORY_TURNS:]]
+
+
+def _summary(answer: dict) -> dict[str, Any]:
+    out: dict[str, Any] = {"answered": answer["say"], "showed": _outline(answer["view"])}
+    if answer.get("ask"):
+        out = {"asked": answer["ask"], **out}
+    return out
+
+
+def _outline(view: dict) -> dict[str, Any]:
+    """Labels only: enough for 'the second step' to mean something, cheap in tokens."""
+    out: dict[str, Any] = {"type": view["type"]}
+    if view.get("title"):
+        out["title"] = view["title"]
+    for key in ("items", "rows", "notes"):
+        if view.get(key):
+            out[key] = [it["label"] for it in view[key]]
+    if view["type"] == "compare":
+        out["columns"] = view["columns"]
+    if view["type"] == "chart":
+        out["series"] = [s["name"] for s in view["series"]]
+    if view["type"] == "whatif":
+        out["params"] = [p["label"] for p in view["params"]]
+        out["output"] = view["output"]["label"]
+    return out
+
+
+def _last_user_text(inp: RunAgentInput) -> str:
+    for msg in reversed(inp.messages or []):
+        if getattr(msg, "role", None) == "user":
+            content = msg.content
+            if isinstance(content, list):  # multimodal parts: keep the text ones
+                content = " ".join(getattr(p, "text", "") for p in content)
+            return str(content or "")
+    return ""
+
+
+def _clean(value: Any, limit: int) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not text:
+        raise RunError("say something")
+    return text[:limit]
+
+
+def _id() -> str:
+    return uuid.uuid4().hex[:10]
+
+
+def _describe(exc: Exception) -> str:
+    from interactloop.llm.providers import auth_error_hint
+
+    if isinstance(exc, RunError):
+        return str(exc)
+    hint = auth_error_hint(exc)
+    if hint:
+        return hint
+    name = type(exc).__name__
+    return f"{'The model’s answer could not be used' if name == 'LLMOutputError' else name}: {exc}"

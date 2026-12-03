@@ -1,0 +1,272 @@
+"""The interaction loop end to end, with a scripted streaming LLM: AG-UI events,
+streaming the line, expand-in-place, persistence, failures."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+from ag_ui.core import RunAgentInput, UserMessage
+from fastapi.testclient import TestClient
+
+from interactloop.app.server import create_app
+from interactloop.conversation import Conversation, ThreadStore
+from interactloop.llm import HarnessResponder
+from interactloop.llm.prompts import VIEW_MARKER
+
+STEPS = {
+    "view": {
+        "type": "steps",
+        "items": [
+            {"label": "Antigen shown", "detail": "The vaccine shows a harmless piece."},
+            {"label": "Memory forms", "detail": "B and T cells remember it."},
+        ],
+    },
+    "followups": ["How long does it last?"],
+}
+DEEPER = {
+    "view": {
+        "type": "cards",
+        "items": [{"label": "B cells", "detail": "Make antibodies."}],
+    },
+    "followups": [],
+}
+
+
+def reply(say: str, answer: dict, marker: bool = True) -> str:
+    return f"{say}\n{VIEW_MARKER}\n{json.dumps(answer)}" if marker else json.dumps(answer)
+
+
+class StreamingLLM:
+    """Streams each queued reply in small chunks; `complete` serves repair calls."""
+
+    def __init__(self, *replies: str, chunk: int = 5) -> None:
+        self.replies = list(replies)
+        self.chunk = chunk
+        self.calls: list[dict] = []
+        self.last_usage = {"tokens_in": 10, "tokens_out": 5}
+
+    async def stream_complete(self, system, messages, **kwargs):
+        self.calls.append({"messages": messages, "kwargs": kwargs})
+        text = self.replies.pop(0)
+        for i in range(0, len(text), self.chunk):
+            yield text[i : i + self.chunk]
+
+    async def complete(self, system, messages, **kwargs):
+        self.calls.append({"messages": messages, "kwargs": kwargs})
+        return {"text": self.replies.pop(0)}
+
+
+def run_input(thread="t1", message="How do vaccines work?", **props) -> RunAgentInput:
+    return RunAgentInput(
+        thread_id=thread,
+        run_id=f"r{len(props)}{message[:3]}",
+        state={},
+        messages=[UserMessage(id="u1", role="user", content=message)],
+        tools=[],
+        context=[],
+        forwarded_props=props,
+    )
+
+
+def collect(convo: Conversation, inp: RunAgentInput) -> list:
+    async def go():
+        return [e async for e in convo.run(inp)]
+
+    return asyncio.run(go())
+
+
+def types(events) -> list[str]:
+    return [e.type.value for e in events]
+
+
+def deltas(events) -> list[dict]:
+    """JSON Patch ops as plain dicts, the way they go over the wire."""
+    return [
+        e.model_dump(mode="json", exclude_none=True)["delta"][0]
+        for e in events
+        if e.type.value == "STATE_DELTA"
+    ]
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = ThreadStore(tmp_path / "t.db")
+    yield s
+    s.close()
+
+
+def test_ask_streams_the_line_then_fills_the_view(store) -> None:
+    llm = StreamingLLM(reply("A vaccine trains memory cells.", STEPS))
+    events = collect(Conversation(store, HarnessResponder(llm), clock=lambda: 1.0), run_input())
+
+    t = types(events)
+    assert t[:4] == ["RUN_STARTED", "STATE_SNAPSHOT", "STATE_DELTA", "TEXT_MESSAGE_START"]
+    assert t[-3:] == ["TEXT_MESSAGE_END", "STATE_DELTA", "RUN_FINISHED"]
+    streamed = "".join(e.delta for e in events if e.type.value == "TEXT_MESSAGE_CONTENT")
+    assert streamed.strip() == "A vaccine trains memory cells."
+    assert VIEW_MARKER not in streamed and "{" not in streamed
+    assert t.count("TEXT_MESSAGE_CONTENT") > 1  # actually streamed, not one blob
+
+    pending, done = deltas(events)
+    assert pending["op"] == "add" and pending["path"] == "/turns/0" and pending["value"]["pending"]
+    assert done["op"] == "replace" and done["value"]["view"]["type"] == "steps"
+    saved = store.get("t1")
+    assert saved["turns"][0]["say"] == "A vaccine trains memory cells."
+    assert saved["turns"][0]["ask"] == "How do vaccines work?"
+    assert store.list()[0]["title"] == "How do vaccines work?"
+
+
+def test_deeper_lands_inside_the_tapped_item_with_context(store) -> None:
+    llm = StreamingLLM(
+        reply("A vaccine trains memory cells.", STEPS),
+        reply("Two kinds of cells keep the memory.", DEEPER),
+    )
+    convo = Conversation(store, HarnessResponder(llm))
+    collect(convo, run_input())
+    path = "/turns/0/view/items/1"
+    events = collect(convo, run_input(action="deeper", path=path, opened=[path, "/bogus"]))
+
+    assert types(events)[-1] == "RUN_FINISHED"
+    payload = json.loads(llm.calls[1]["messages"][0]["content"])
+    assert payload["DEEPER"]["item"] == "Memory forms"
+    assert payload["DEEPER"]["inside"]["items"] == ["Antigen shown", "Memory forms"]
+    assert payload["CONVERSATION"][0]["asked"] == "How do vaccines work?"
+    assert payload["OPENED"] == ["Memory forms"]  # bogus path ignored
+
+    saved = store.get("t1")
+    assert saved["turns"][0]["view"]["items"][1]["more"][0]["view"]["type"] == "cards"
+    assert "ask" not in saved["turns"][0]["view"]["items"][1]["more"][0]  # plain "go deeper"
+    assert len(saved["turns"]) == 1  # depth grew in place, no new turn
+
+    # The first question about an item creates its list; the patch says so.
+    assert [d["op"] + " " + d["path"] for d in deltas(events)] == [
+        f"add {path}/more",
+        f"add {path}/more/0",
+        f"replace {path}/more/0",
+    ]
+
+    # Going deeper inside the nested answer works too, and its "inside" is that view.
+    llm.replies.append(reply("Antibodies tag germs.", DEEPER))
+    nested = f"{path}/more/0/view/items/0"
+    assert types(collect(convo, run_input(action="deeper", path=nested)))[-1] == "RUN_FINISHED"
+    payload = json.loads(llm.calls[2]["messages"][0]["content"])
+    assert payload["DEEPER"]["inside"]["items"] == ["B cells"]
+
+
+def test_asking_about_an_item_appends_to_its_thread(store) -> None:
+    llm = StreamingLLM(
+        reply("A vaccine trains memory cells.", STEPS),
+        reply("Two kinds of cells keep the memory.", DEEPER),
+        reply("Years to decades, depending on the vaccine.", DEEPER),
+    )
+    convo = Conversation(store, HarnessResponder(llm))
+    collect(convo, run_input())
+    path = "/turns/0/view/items/1"
+    collect(convo, run_input(action="deeper", path=path))
+    events = collect(convo, run_input(action="deeper", path=path, question=" How  long? "))
+
+    assert types(events)[-1] == "RUN_FINISHED"
+    assert [d["path"] for d in deltas(events)] == [f"{path}/more/1", f"{path}/more/1"]
+    payload = json.loads(llm.calls[2]["messages"][0]["content"])["DEEPER"]
+    assert payload["question"] == "How long?"
+    assert payload["already_answered_here"][0]["answered"] == "Two kinds of cells keep the memory."
+    more = store.get("t1")["turns"][0]["view"]["items"][1]["more"]
+    assert [m.get("ask") for m in more] == [None, "How long?"]
+
+
+def test_failed_first_item_question_removes_the_list_it_created(store) -> None:
+    bad = json.dumps({"view": {"type": "nope"}})
+    llm = StreamingLLM(reply("Line.", STEPS), reply("x", {"view": {"type": "nope"}}), bad, bad)
+    convo = Conversation(store, HarnessResponder(llm))
+    collect(convo, run_input())
+    path = "/turns/0/view/items/0"
+    events = collect(convo, run_input(action="deeper", path=path, question="why?"))
+    assert deltas(events)[-1] == {"op": "remove", "path": f"{path}/more"}
+    assert "more" not in store.get("t1")["turns"][0]["view"]["items"][0]
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/turns/0", "/turns/0/view", "/turns/9/view/items/0", "/turns/0/view/items/0/more/0", "/x"],
+)
+def test_deeper_rejects_non_items(store, path) -> None:
+    llm = StreamingLLM(reply("Line.", STEPS))
+    convo = Conversation(store, HarnessResponder(llm))
+    collect(convo, run_input())
+    events = collect(convo, run_input(action="deeper", path=path))
+    assert events[-1].type.value == "RUN_ERROR"
+    assert "STATE_DELTA" not in types(events)  # nothing was added, so nothing to undo
+
+
+def test_explain_selection_becomes_a_turn(store) -> None:
+    llm = StreamingLLM(reply("Line.", STEPS), reply("It means a protein marker.", DEEPER))
+    convo = Conversation(store, HarnessResponder(llm))
+    collect(convo, run_input())
+    collect(convo, run_input(action="explain", text="antigen", path="/turns/0/view/items/0"))
+    turns = store.get("t1")["turns"]
+    assert turns[1]["ask"] == "What does “antigen” mean here?"
+    payload = json.loads(llm.calls[1]["messages"][0]["content"])
+    assert "How do vaccines work?" in payload["QUESTION"]
+
+
+def test_bad_view_is_repaired_once_and_line_kept(store) -> None:
+    bad = {"view": {"type": "steps", "items": []}}
+    llm = StreamingLLM(reply("Line stays.", bad), json.dumps(STEPS))
+    events = collect(Conversation(store, HarnessResponder(llm)), run_input())
+    assert types(events)[-1] == "RUN_FINISHED"
+    repair = llm.calls[1]["messages"][0]["content"]
+    assert "rejected" in repair and "non-empty" in repair
+    assert store.get("t1")["turns"][0]["say"] == "Line stays."
+
+
+def test_model_that_skips_the_marker_still_works(store) -> None:
+    llm = StreamingLLM(json.dumps({"say": "Short answer.", **STEPS}))
+    events = collect(Conversation(store, HarnessResponder(llm)), run_input())
+    streamed = "".join(e.delta for e in events if e.type.value == "TEXT_MESSAGE_CONTENT")
+    assert streamed == "Short answer."
+    assert store.get("t1")["turns"][0]["view"]["type"] == "steps"
+
+
+def test_failure_removes_the_pending_slot_and_saves_nothing(store) -> None:
+    bad = {"view": {"type": "nope"}}
+    llm = StreamingLLM(reply("Line.", bad), json.dumps(bad), json.dumps(bad))
+    events = collect(Conversation(store, HarnessResponder(llm)), run_input())
+    assert deltas(events)[-1] == {"op": "remove", "path": "/turns/0"}
+    assert events[-1].type.value == "RUN_ERROR"
+    assert store.get("t1")["turns"] == []
+
+
+def test_no_llm_reports_instead_of_crashing(store) -> None:
+    events = collect(Conversation(store, None), run_input())
+    assert types(events) == ["RUN_STARTED", "STATE_SNAPSHOT", "RUN_ERROR"]
+    assert "No LLM" in events[-1].message
+
+
+def test_http_endpoint_streams_ag_ui_sse(store) -> None:
+    llm = StreamingLLM(reply("A vaccine trains memory cells.", STEPS))
+    client = TestClient(create_app(Conversation(store, HarnessResponder(llm)), "fake:model"))
+    body = {
+        "threadId": "web",
+        "runId": "r1",
+        "state": {},
+        "messages": [{"id": "m1", "role": "user", "content": "How do vaccines work?"}],
+        "tools": [],
+        "context": [],
+        "forwardedProps": {},
+    }
+    with client.stream("POST", "/api/agent", json=body) as res:
+        assert res.headers["content-type"].startswith("text/event-stream")
+        events = [json.loads(line[6:]) for line in res.iter_lines() if line.startswith("data: ")]
+    assert events[0]["type"] == "RUN_STARTED" and events[-1]["type"] == "RUN_FINISHED"
+    assert any(e["type"] == "TEXT_MESSAGE_CONTENT" and "messageId" in e for e in events)
+
+    assert client.get("/api/info").json() == {"llm": "fake:model", "can_answer": True}
+    assert client.get("/api/threads").json()[0]["id"] == "web"
+    assert client.get("/api/threads/web").json()["turns"][0]["view"]["type"] == "steps"
+    assert client.get("/api/threads/nope").json() == {"turns": [], "opened": []}
+    page = client.get("/").text
+    assert '<div id="root">' in page
+    asset = page.split('src="')[1].split('"')[0]
+    assert asset.startswith("/assets/") and client.get(asset).status_code == 200

@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.python-version
+
+# Tooling caches
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local workspace data (learner history, concept graph) — never commit
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+.interactloop/
+
+# Secrets and editor/OS files
+.env
+.env.*
+.DS_Store
+.vscode/
+.idea/
+.claude/
+
+# Browser test artifacts
+.playwright-mcp/
+test-results/
+
+# Private notes for Claude Code sessions
+CLAUDE.local.md
+
+# Working plan (local only)
+tasks/todo.md
