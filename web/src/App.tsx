@@ -76,7 +76,6 @@ function Turn({ turn, path, last }: { turn: ThreadState["turns"][number]; path: 
 }
 
 function Header({ side, onSide }: { side: boolean; onSide: () => void }) {
-  const loop = useLoop();
   return (
     <header>
       <button
@@ -89,7 +88,7 @@ function Header({ side, onSide }: { side: boolean; onSide: () => void }) {
         ☰
       </button>
       <h1>interactloop</h1>
-      <span className="chip">{loop.llm ?? "no LLM"}</span>
+      <UsageChip />
     </header>
   );
 }
@@ -208,6 +207,31 @@ function Hello() {
         </p>
       )}
     </div>
+  );
+}
+
+/** The model, and what's been spent since the server started (details on hover). */
+function UsageChip() {
+  const { llm, usage } = useLoop();
+  const counts = Object.entries(usage?.searches ?? {});
+  const searches = counts.reduce((n, [, c]) => n + c, 0);
+  const k = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n.toLocaleString());
+  const title = usage
+    ? [
+        `Since the server started: ${usage.calls} model call${usage.calls === 1 ? "" : "s"},` +
+          ` ${k(usage.tokens_in)} tokens in, ${k(usage.tokens_out)} out` +
+          (usage.cost_usd ? ` (~$${usage.cost_usd.toFixed(2)})` : ""),
+        searches || usage.cached
+          ? `Searches: ${counts.map(([s, c]) => `${s} ${c}`).join(", ") || "none"}` +
+            (usage.cached ? `; ${usage.cached} from the local cache (free)` : "")
+          : "No web searches yet",
+      ].join("\n")
+    : undefined;
+  return (
+    <span className="chip" id="usage" title={title}>
+      {llm ?? "no LLM"}
+      {searches ? ` · ${searches} search${searches === 1 ? "" : "es"}` : ""}
+    </span>
   );
 }
 

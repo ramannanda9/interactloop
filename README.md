@@ -51,7 +51,7 @@ search. Add sources in `~/.interactloop/config.toml`:
 [search]
 mode = "auto"         # auto: search when a question needs it | off
 builtin = true        # the model's own search, when it has one
-max_searches = 3      # per answer
+max_searches = 2      # per answer (a query sent to two sources counts once)
 fetch = true          # read pasted links
 cache_minutes = 60    # reuse a search's results this long, kept in the app's SQLite file (0: never)
 

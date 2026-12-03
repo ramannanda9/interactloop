@@ -359,6 +359,7 @@ class WebSearch:
         self.config = config
         self.sources = sources if sources is not None else [build_source(s) for s in config.sources]
         self.cache = cache
+        self.meter: Any = None  # set by the responder: counts searches per source
 
     @property
     def names(self) -> list[str]:
@@ -434,6 +435,9 @@ class WebSearch:
             )
         )
         out: list[tuple[tuple[str, Any], Any]] = []
+        for (_q, source), hit in zip(jobs, cached, strict=True):
+            if self.meter is not None:  # every call to a source counts, failed or not
+                self.meter.search(source.name, cached=hit is not None)
         for (query, source), hit in zip(jobs, cached, strict=True):
             got: Any = hit if hit is not None else next(fetched)
             if isinstance(got, BaseException):

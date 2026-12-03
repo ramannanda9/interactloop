@@ -5,7 +5,7 @@
 import { HttpAgent } from "@ag-ui/client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { explored } from "./lib/paths";
-import { emptyState, type ThreadState, type WebInfo } from "./types";
+import { emptyState, type ThreadState, type Usage, type WebInfo } from "./types";
 
 export interface ThreadInfo {
   id: string;
@@ -23,6 +23,8 @@ export interface Loop {
   busy: boolean;
   canAnswer: boolean;
   llm: string | null;
+  /** Model calls, tokens and searches since the server started. */
+  usage: Usage | null;
   /** Whether this conversation may look things up (search, read links), and what it can use. */
   web: WebInfo;
   webOn: boolean;
@@ -76,6 +78,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
     llm: null,
     can_answer: true,
   });
+  const [usage, setUsage] = useState<Usage | null>(null);
   const [webOff, setWebOff] = useState<Set<string>>(
     () => new Set(JSON.parse(localStorage.getItem("il-web-off") || "[]") as string[]),
   );
@@ -95,9 +98,14 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
       .then(setThreads)
       .catch(() => {});
   }, []);
-  // A finished run can add a thread or change its title and order.
+  // A finished run can add a thread or change its title and order, and adds to usage.
   useEffect(() => {
-    if (!busy) refreshThreads();
+    if (busy) return;
+    refreshThreads();
+    fetch("/api/usage")
+      .then((r) => r.json())
+      .then((u) => setUsage("calls" in u ? u : null))
+      .catch(() => {});
   }, [busy, threadId, refreshThreads]);
 
   const agent = useMemo(() => new HttpAgent({ url: "/api/agent", threadId }), [threadId]);
@@ -179,6 +187,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
     busy,
     canAnswer: info.can_answer,
     llm: info.llm,
+    usage,
     web: info.web ?? { builtin: false, sources: [], fetch: false },
     webOn: !webOff.has(threadId),
     toggleWeb: () =>

@@ -97,6 +97,16 @@ export interface Source {
   n?: number;
 }
 
+/** Since the server started, from /api/usage. */
+export interface Usage {
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+  cost_usd: number;
+  searches: Record<string, number>;
+  cached: number;
+}
+
 /** What looking things up can do, from /api/info. */
 export interface WebInfo {
   builtin: boolean;

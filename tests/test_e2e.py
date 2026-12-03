@@ -397,6 +397,9 @@ def test_web_search_status_and_sources(page) -> None:
     assert status.inner_text() == "Searching the web for “india news today”…"
     done(page)
     assert page.locator(".searching").count() == 0
+    chip = page.locator("#usage")
+    page.wait_for_function("document.querySelector('#usage').textContent.endsWith('1 search')")
+    assert "Searches: built-in 1" in chip.get_attribute("title")
     links = page.locator(".sources a")
     assert links.count() == 2
     assert links.first.get_attribute("href") == "https://www.example.com/a"

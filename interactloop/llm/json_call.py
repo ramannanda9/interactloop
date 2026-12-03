@@ -25,6 +25,8 @@ class UsageMeter:
     tokens_out: int = 0
     cost_usd: float = 0.0
     by_source: dict[str, int] = field(default_factory=dict)
+    searches: dict[str, int] = field(default_factory=dict)  # per search source; "built-in"
+    cached: int = 0  # searches answered from the local cache (free)
 
     def add(self, source: str, usage: dict | None) -> None:
         self.calls += 1
@@ -34,6 +36,22 @@ class UsageMeter:
         self.tokens_in += int(usage.get("tokens_in", 0)) + int(usage.get("cache_read_tokens", 0))
         self.tokens_out += int(usage.get("tokens_out", 0))
         self.cost_usd += float(usage.get("cost_usd", 0.0) or 0.0)
+
+    def search(self, source: str, cached: bool = False) -> None:
+        if cached:
+            self.cached += 1
+        else:
+            self.searches[source] = self.searches.get(source, 0) + 1
+
+    def snapshot(self) -> dict:
+        return {
+            "calls": self.calls,
+            "tokens_in": self.tokens_in,
+            "tokens_out": self.tokens_out,
+            "cost_usd": round(self.cost_usd, 6),
+            "searches": dict(self.searches),
+            "cached": self.cached,
+        }
 
 
 def parse_json_text(text: str) -> dict[str, Any]:

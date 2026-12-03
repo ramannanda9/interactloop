@@ -649,3 +649,27 @@ def test_a_second_round_never_repeats_a_query_or_a_source_that_failed(store) -> 
     collect(Conversation(store, _agent(answer, agent, [news, wiki])), run_input())
     assert news.queries == ["Webb news"] and wiki.queries == ["Webb"]
     assert len(agent.calls) == 2  # no second round
+
+
+def test_searches_are_counted_per_source_and_cache_hits_are_free(tmp_path, store) -> None:  # noqa: F811
+    from fastapi.testclient import TestClient
+
+    from interactloop.app.server import create_app
+
+    paid = FakeSource("linkup", {"q": [_r(1)]})
+    cache = SearchCache(str(tmp_path / "c.db"), ttl_seconds=3600)
+    cfg = SearchConfig()
+    responder = HarnessResponder(
+        StreamingLLM(reply("A [1].", {"followups": []}), reply("B [1].", {"followups": []})),
+        search=WebSearch(cfg, [paid], cache=cache),
+        config=cfg,
+        search_llm=AgentLLM({"search": ["q"]}, "no digest", {"search": ["q"]}, "no digest"),
+    )
+    convo = Conversation(store, responder)
+    collect(convo, run_input(thread="a"))
+    collect(convo, run_input(thread="b"))  # same search: from the cache
+    usage = TestClient(create_app(convo, "fake:model")).get("/api/usage").json()
+    assert usage["searches"] == {"linkup": 1} and usage["cached"] == 1
+    assert usage["calls"] >= 4  # plan + digest per answer, on the search agent's model
+    assert paid.queries == ["q"]
+    assert SearchConfig().max_searches == 2

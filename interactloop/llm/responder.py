@@ -45,7 +45,7 @@ log = logging.getLogger(__name__)
 SOURCE = "interactloop.respond"
 MAX_SOURCES = 8
 _CITE = re.compile(r"\[(\d{1,2})\]")
-WEB_SEARCH_TOOL = {"type": "web_search_20250305", "name": "web_search", "max_uses": 3}
+WEB_SEARCH_TOOL = {"type": "web_search_20250305", "name": "web_search"}  # + max_uses
 _DONE = object()
 FALLBACK_SAY = "Here's how it looks."
 # JSON starting a line: a model that skipped the marker. Braces inside prose are fine.
@@ -80,6 +80,8 @@ class HarnessResponder:
             and bool(getattr(llm, "SERVER_TOOL_EVENTS", False))
         )
         self.fetch = self.config.fetch
+        if self.searcher is not None:
+            self.searcher.meter = self.meter
         self.agent = SearchAgent(
             search_llm or llm, self.searcher, self.config, fetcher, meter=self.meter
         )
@@ -129,6 +131,7 @@ class HarnessResponder:
                     query = str((value.get("input") or {}).get("query") or "").strip()
                     if query:
                         searches.append(query)
+                        self.meter.search("built-in")
                         yield "status", f"Searching the web for “{query}”…"
                 elif value["type"] == "citation" and value["url"] not in cited:
                     cited[value["url"]] = value.get("title") or ""
@@ -199,7 +202,7 @@ class HarnessResponder:
                 async for delta in self._text_stream(
                     user,
                     system,
-                    tools=[WEB_SEARCH_TOOL],
+                    tools=[{**WEB_SEARCH_TOOL, "max_uses": self.config.max_searches}],
                     on_event=lambda e: queue.put_nowait(("event", e)),
                 ):
                     queue.put_nowait(("text", delta))

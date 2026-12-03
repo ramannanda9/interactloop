@@ -52,6 +52,12 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
             "web": _describe(convo.responder),
         }
 
+    @app.get("/api/usage")
+    async def usage() -> dict:
+        """Since the server started: model calls and tokens, searches per source."""
+        meter = getattr(convo.responder, "meter", None)
+        return meter.snapshot() if meter is not None else {}
+
     @app.get("/api/threads")
     async def threads() -> list[dict]:
         return convo.store.list(clock())

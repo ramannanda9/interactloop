@@ -491,7 +491,7 @@ def test_web_search_shows_progress_then_keeps_cited_sources(store) -> None:
 
     call = llm.calls[0]
     assert call["kwargs"]["tools"] == [
-        {"type": "web_search_20250305", "name": "web_search", "max_uses": 3}
+        {"type": "web_search_20250305", "name": "web_search", "max_uses": 2}
     ]
     assert "Web search:" in call["system"]
     assert json.loads(call["messages"][0]["content"])["TODAY"].endswith("2025")
