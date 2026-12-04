@@ -487,6 +487,7 @@ class FilesAnswerLLM:
 
 @pytest.fixture(scope="module")
 def files_server(tmp_path_factory):
+    pytest.importorskip("harness", reason="the files agent runs on agent-harness")
     from interactloop.files import LocalFiles
 
     root = tmp_path_factory.mktemp("myproject")

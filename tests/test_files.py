@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import subprocess
 from pathlib import Path
@@ -25,6 +26,12 @@ from tests.test_loop import (
     store,  # noqa: F401 — fixture
 )
 from tests.test_search import AgentLLM, FakeSource, _r
+
+# The files agent runs on agent-harness (>= 0.15, for the approver hook). CI installs only
+# the dev extra until that release is on PyPI; these tests run wherever the harness is.
+needs_harness = pytest.mark.skipif(
+    importlib.util.find_spec("harness") is None, reason="agent-harness not installed"
+)
 
 
 def _project(root: Path, git: bool = False) -> Path:
@@ -149,6 +156,7 @@ def statuses(events) -> list[str]:
     return [d["value"] for d in deltas(events) if d["path"].endswith("/status")]
 
 
+@needs_harness
 def test_the_files_agent_looks_then_the_answer_cites_the_lines(store, tmp_path) -> None:  # noqa: F811
     root = _project(tmp_path)
     agent = ReactLLM(
@@ -188,6 +196,7 @@ def test_the_files_agent_looks_then_the_answer_cites_the_lines(store, tmp_path) 
     ]
 
 
+@needs_harness
 def test_no_looking_when_the_question_isnt_about_the_folder(store, tmp_path) -> None:  # noqa: F811
     agent = ReactLLM(finish("not needed"))
     answer = StreamingLLM(reply("A mutex is a lock.", {"followups": []}))
@@ -211,6 +220,7 @@ def test_the_folder_toggle_off_reads_nothing(store, tmp_path) -> None:  # noqa: 
     assert agent.calls == []
 
 
+@needs_harness
 def test_a_broken_agent_means_no_files_not_a_failed_answer(store, tmp_path) -> None:  # noqa: F811
     agent = ReactLLM("this is not json", "still not")
     answer = StreamingLLM(reply("From what I know.", {"followups": []}))
@@ -221,6 +231,7 @@ def test_a_broken_agent_means_no_files_not_a_failed_answer(store, tmp_path) -> N
     assert deltas(events)[-1]["value"]["say"] == "From what I know."
 
 
+@needs_harness
 def test_reads_stop_at_the_budget(store, tmp_path) -> None:  # noqa: F811
     from interactloop.llm import files_agent
 
@@ -275,6 +286,7 @@ def _shell_agent(cmd: str, *more) -> ReactLLM:
     return ReactLLM(act("shell", cmd=cmd), *more, finish("done"))
 
 
+@needs_harness
 def test_a_command_runs_only_once_allowed_and_its_output_is_a_source(
     store,  # noqa: F811
     tmp_path,
@@ -305,6 +317,7 @@ def test_a_command_runs_only_once_allowed_and_its_output_is_a_source(
     ]
 
 
+@needs_harness
 def test_a_refused_command_never_runs(store, tmp_path, no_session_allows) -> None:  # noqa: F811
     root = _project(tmp_path)
     agent = _shell_agent("touch made.txt")
@@ -315,6 +328,7 @@ def test_a_refused_command_never_runs(store, tmp_path, no_session_allows) -> Non
     assert "rejected by human" in agent.seen(1).lower()
 
 
+@needs_harness
 def test_do_this_instead_steers_the_agent(store, tmp_path, no_session_allows) -> None:  # noqa: F811
     root = _project(tmp_path)
     agent = _shell_agent("touch made.txt")
@@ -325,6 +339,7 @@ def test_do_this_instead_steers_the_agent(store, tmp_path, no_session_allows) ->
     assert "just read the README" in agent.seen(1)
 
 
+@needs_harness
 def test_allowing_a_command_word_for_the_session(store, tmp_path, no_session_allows) -> None:  # noqa: F811
     root = _project(tmp_path)
     agent = ReactLLM(
@@ -341,6 +356,7 @@ def test_allowing_a_command_word_for_the_session(store, tmp_path, no_session_all
     assert [r["cmd"] for r in asked] == ["echo one", "ls"]  # "echo two" didn't ask again
 
 
+@needs_harness
 def test_a_compound_command_is_never_offered_for_the_session(
     store,  # noqa: F811
     tmp_path,
@@ -359,6 +375,7 @@ def test_a_compound_command_is_never_offered_for_the_session(
     assert [r["cmd"] for r in asked] == ["git log; touch made.txt", "git status && touch made.txt"]
 
 
+@needs_harness
 def test_stop_while_waiting_for_approval_runs_nothing(store, tmp_path, no_session_allows) -> None:  # noqa: F811
     root = _project(tmp_path)
     agent = _shell_agent("touch made.txt")
@@ -379,6 +396,7 @@ def test_stop_while_waiting_for_approval_runs_nothing(store, tmp_path, no_sessio
     assert not (root / "made.txt").exists()
 
 
+@needs_harness
 def test_an_unknown_or_answered_approval_is_refused(tmp_path) -> None:
     from interactloop.llm.files_agent import Approvals
 
@@ -404,6 +422,7 @@ def test_gathered_then_shifts_the_second_ones_numbers() -> None:
     assert a.then(Gathered()).findings is None
 
 
+@needs_harness
 def test_files_then_web_sources_are_numbered_in_order(store, tmp_path) -> None:  # noqa: F811
     source = FakeSource("news", {"auth library cve": [_r(1)]})
     files_llm = ReactLLM(act("read", path="README.md"), finish("README read [1]"))
