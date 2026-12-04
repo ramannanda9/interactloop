@@ -23,7 +23,16 @@ agent = ["react-agent-harness[http]>=0.15"]
 search = ["react-agent-harness[http,mcp]>=0.15"]
 # Local app: localhost server + web UI.
 app = ["fastapi>=0.110", "uvicorn>=0.30", "ag-ui-protocol>=1.0"]
-dev = ["pytest>=8", "ruff>=0.5", "httpx>=0.27", "fastapi>=0.110", "uvicorn>=0.30", "ag-ui-protocol>=1.0"]
+# The files agent's tests need agent-harness (it runs on the harness's agent loop).
+dev = [
+    "pytest>=8",
+    "ruff>=0.5",
+    "httpx>=0.27",
+    "fastapi>=0.110",
+    "uvicorn>=0.30",
+    "ag-ui-protocol>=1.0",
+    "react-agent-harness[http]>=0.15",
+]
 
 [tool.setuptools.packages.find]
 include = ["interactloop*"]
