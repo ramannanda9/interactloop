@@ -29,6 +29,9 @@ export interface Loop {
   web: WebInfo;
   webOn: boolean;
   toggleWeb(): void;
+  /** Whether this conversation may look through the local folder. */
+  filesOn: boolean;
+  toggleFiles(): void;
   error: string | null;
   /** The slot whose line is streaming in, and the text so far. */
   streaming: { path: string; text: string } | null;
@@ -66,6 +69,16 @@ export function useLoop(): Loop {
   return loop;
 }
 
+/** Conversations with a toggle turned off, kept across reloads. */
+const stored = (key: string) => new Set(JSON.parse(localStorage.getItem(key) || "[]") as string[]);
+
+function flip(set: Set<string>, id: string, key: string): Set<string> {
+  const n = new Set(set);
+  if (!n.delete(id)) n.add(id);
+  localStorage.setItem(key, JSON.stringify([...n]));
+  return n;
+}
+
 type Props = { action: "ask" | "deeper" | "explain"; path?: string; question?: string; text?: string };
 
 export function LoopProvider({ children }: { children: React.ReactNode }) {
@@ -79,9 +92,8 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
     can_answer: true,
   });
   const [usage, setUsage] = useState<Usage | null>(null);
-  const [webOff, setWebOff] = useState<Set<string>>(
-    () => new Set(JSON.parse(localStorage.getItem("il-web-off") || "[]") as string[]),
-  );
+  const [webOff, setWebOff] = useState<Set<string>>(() => stored("il-web-off"));
+  const [filesOff, setFilesOff] = useState<Set<string>>(() => stored("il-files-off"));
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [drafts, setDrafts] = useState<Map<string, string>>(new Map());
   const [tables, setTables] = useState<Set<string>>(new Set());
@@ -147,7 +159,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
       openedSinceRun.current.clear();
       try {
         await agent.runAgent(
-          { runId: uid(), forwardedProps: { ...props, opened, web: !webOff.has(threadId) } },
+          { runId: uid(), forwardedProps: { ...props, opened, web: !webOff.has(threadId), files: !filesOff.has(threadId) } },
           {
             onStateChanged: ({ state: s }) => setState(s as ThreadState),
             onStateDeltaEvent: ({ event }) => {
@@ -167,7 +179,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
         setBusy(false);
       }
     },
-    [agent, busy, webOff, threadId],
+    [agent, busy, webOff, filesOff, threadId],
   );
 
   const reloadThread = useCallback(() => {
@@ -188,16 +200,11 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
     canAnswer: info.can_answer,
     llm: info.llm,
     usage,
-    web: info.web ?? { builtin: false, sources: [], fetch: false },
+    web: info.web ?? { builtin: false, sources: [], fetch: false, folder: null },
     webOn: !webOff.has(threadId),
-    toggleWeb: () =>
-      setWebOff((w) => {
-        const n = new Set(w);
-        if (n.has(threadId)) n.delete(threadId);
-        else n.add(threadId);
-        localStorage.setItem("il-web-off", JSON.stringify([...n]));
-        return n;
-      }),
+    toggleWeb: () => setWebOff((w) => flip(w, threadId, "il-web-off")),
+    filesOn: !filesOff.has(threadId),
+    toggleFiles: () => setFilesOff((f) => flip(f, threadId, "il-files-off")),
     error,
     streaming,
 

@@ -149,7 +149,12 @@ def server(tmp_path_factory):
     store = ThreadStore(tmp_path_factory.mktemp("e2e") / "e2e.db")
     llm = FakeLLM()
     responder = HarnessResponder(llm, fetcher=FakeFetch())
-    app = create_app(Conversation(store, responder), "fake:model")
+    yield from _serve(Conversation(store, responder), llm)
+    store.close()
+
+
+def _serve(convo, llm):
+    app = create_app(convo, "fake:model")
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -163,12 +168,14 @@ def server(tmp_path_factory):
     yield f"http://127.0.0.1:{port}/", llm
     srv.should_exit = True
     t.join(5)
-    store.close()
 
 
 @pytest.fixture
 def page(server):
-    url, _ = server
+    yield from _browse(server[0])
+
+
+def _browse(url):
     with sync_api.sync_playwright() as p:
         try:
             browser = p.chromium.launch(channel="chrome", headless=True)
@@ -442,3 +449,134 @@ def test_web_off_for_a_conversation_searches_nothing(page, server) -> None:
     assert page.locator("#webToggle").get_attribute("aria-pressed") == "false"
     page.click(".sidebar .newbtn")  # a new conversation starts with web on
     assert page.locator("#webToggle").get_attribute("aria-pressed") == "true"
+
+
+# ── the local folder: reading files, and asking before running a command ─────
+
+
+class FilesAgentLLM:
+    """The files agent's model (agent-harness ReAct steps), by what the question asks."""
+
+    def __init__(self) -> None:
+        self.steps: dict[str, list[dict]] = {}
+
+    async def complete(self, system, messages, **kwargs):
+        task = json.loads(next(m for m in messages if m["role"] == "user")["content"])
+        q = task["QUESTION"].lower()
+        plan = self.steps.setdefault(q, list(self._plan(q)))
+        return {"text": json.dumps(plan.pop(0))}
+
+    @staticmethod
+    def _plan(q: str):
+        if "login" in q:
+            yield {"thought": "", "action": "read", "args": {"path": "src/auth.py"}}
+        elif "history" in q:
+            yield {"thought": "", "action": "shell", "args": {"cmd": "echo three commits"}}
+        elif "chained" in q:
+            yield {"thought": "", "action": "shell", "args": {"cmd": "echo a; echo b"}}
+        yield {"thought": "", "action": "finish", "answer": "done", "confidence": 1}
+
+
+class FilesAnswerLLM:
+    async def stream_complete(self, system, messages, **kwargs):
+        payload = json.loads(messages[0]["content"])
+        sources = payload.get("SOURCES") or []
+        say = f"From {sources[0]['title']} [1]." if sources else "Nothing was read."
+        yield f"{say}\n{VIEW_MARKER}\n{{}}"
+
+
+@pytest.fixture(scope="module")
+def files_server(tmp_path_factory):
+    from interactloop.files import LocalFiles
+
+    root = tmp_path_factory.mktemp("myproject")
+    (root / "src").mkdir()
+    (root / "src" / "auth.py").write_text("def login(user):\n    return check(user)\n")
+    store = ThreadStore(tmp_path_factory.mktemp("e2e-files") / "e2e.db")
+    responder = HarnessResponder(
+        FilesAnswerLLM(), files=LocalFiles(root), search_llm=FilesAgentLLM()
+    )
+    yield from _serve(Conversation(store, responder), root)
+    store.close()
+
+
+@pytest.fixture
+def files_page(files_server):
+    from harness import hitl
+
+    saved = set(hitl._session_allowed)
+    hitl._session_allowed.clear()
+    yield from _browse(files_server[0])
+    hitl._session_allowed.clear()
+    hitl._session_allowed.update(saved)
+
+
+def test_a_file_the_answer_read_is_cited_and_opens_at_its_lines(files_page, files_server) -> None:
+    page, root = files_page, files_server[1]
+    toggle = page.locator("#folderToggle")
+    assert toggle.inner_text() == root.name and toggle.get_attribute("aria-pressed") == "true"
+    page.fill("#input", "How does login work?")
+    page.keyboard.press("Enter")
+    say = page.locator(".turn-wrap").last.locator(".say")
+    say.filter(has_text="From src/auth.py:1-2").wait_for()
+    done(page)
+    assert say.inner_text() == "From src/auth.py:1-2 1."
+    source = page.locator(".sources a")
+    assert source.locator(".host.file").inner_text() == "src/auth.py:1-2"
+    with page.context.expect_page() as opened:
+        source.click()
+    viewer = opened.value
+    viewer.wait_for_load_state()
+    assert viewer.locator("#L1").inner_text().strip().endswith("def login(user):")
+
+
+def test_a_command_waits_for_approval_then_runs(files_page) -> None:
+    page = files_page
+    page.fill("#input", "What's the history here?")
+    page.keyboard.press("Enter")
+    card = page.locator(".asktorun")
+    card.wait_for()
+    assert card.locator(".asktorun-cmd").inner_text() == "echo three commits"
+    page.wait_for_timeout(300)
+    assert page.locator(".caret").count() == 1  # still waiting: nothing ran, nothing answered
+    card.get_by_role("button", name="Run once").click()
+    done(page)
+    assert page.locator(".asktorun").count() == 0
+    assert page.locator(".turn-wrap").last.locator(".say").inner_text() == (
+        "From $ echo three commits 1."
+    )
+    assert page.locator(".sources li").last.inner_text().endswith("$ echo three commits")
+
+
+def test_a_refused_command_does_not_run(files_page) -> None:
+    page = files_page
+    page.fill("#input", "Show the history please")
+    page.keyboard.press("Enter")
+    card = page.locator(".asktorun")
+    card.wait_for()
+    card.get_by_role("button", name="Don’t run").click()
+    done(page)
+    assert page.locator(".turn-wrap").last.locator(".say").inner_text() == "Nothing was read."
+
+
+def test_a_chained_command_cannot_be_allowed_for_the_session(files_page) -> None:
+    page = files_page
+    page.fill("#input", "Run the chained one")
+    page.keyboard.press("Enter")
+    card = page.locator(".asktorun")
+    card.wait_for()
+    assert card.get_by_role("button", name="Run once").count() == 1
+    assert card.locator("button", has_text="this session").count() == 0
+    card.get_by_role("button", name="Don’t run").click()
+    done(page)
+
+
+def test_folder_off_for_a_conversation_reads_nothing(files_page) -> None:
+    page = files_page
+    toggle = page.locator("#folderToggle")
+    toggle.click()
+    assert toggle.get_attribute("aria-pressed") == "false"
+    page.fill("#input", "How does login work?")
+    page.keyboard.press("Enter")
+    say = page.locator(".turn-wrap").last.locator(".say")
+    say.filter(has_text="Nothing was read.").wait_for()  # answered at once: nothing looked at

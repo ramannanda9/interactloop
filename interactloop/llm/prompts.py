@@ -155,14 +155,19 @@ Web search:
 SOURCES_RULES = """
 
 Sources:
-- SOURCES lists numbered pages and search results gathered for this question (pages the
-  person linked, then search results). Use them for anything current or specific.
+- SOURCES lists numbered sources gathered for this question (excerpts of the person's
+  files, pages they linked, then search results). Use them for anything current or specific.
 - FINDINGS, when present, are the facts already pulled from those sources, each with the
   numbers it came from ("from"). Rely on them, and cite those same numbers. NOT_FOUND says
   what the sources didn't cover: say so rather than filling the gap from memory as fact.
 - Cite with the number in brackets right after the claim it supports: "The bill passed
   on Tuesday [2]." Cite in the text and in view details. Only cite numbers in SOURCES;
   never write a URL.
+- Sources with "content" are excerpts of the person's own files (title = path:lines) or the
+  output of a command run in their folder (title = $ command). FOLDER_NOTES is what the
+  agent that looked found; rely on the excerpts for specifics. Explain
+  their code from what's actually there, name files and functions in `backticks`, and cite
+  the excerpt. Don't claim things about files you weren't shown.
 - If SOURCES don't cover the question, or SOURCE_NOTES says a source failed, say so
   plainly and answer from what you know, noting it may be out of date.
 """
@@ -190,6 +195,41 @@ name, a news search wants names and events).
 Reply with ONLY JSON: {"search": [{"q": "query", "source": "<a SOURCES name>"}, ...]} with
 at most {max} short, specific queries (include dates or places when they matter), or
 {"search": []} when no search is needed.
+""".strip()
+
+# The files agent (an agent-harness ReAct agent): looks through the local folder.
+FILES_SYSTEM = """
+You help answer the person's QUESTION (or their question ABOUT an item) by looking through
+the files in their FOLDER: the project they started this app in. The task you get is JSON:
+the question, recent CONVERSATION, and FOLDER (its name and its files; in a big project,
+folders with file counts).
+
+First decide whether the answer depends on these files at all. It does for "this
+project/repo/code/app", a file, function, class, setting or name that appears in FOLDER, how
+something here works, where something is, why something here behaves as it does, or
+"explore"/"what is this". It doesn't for general knowledge (concepts, how a language or
+library works in general, news, advice) unless they ask how it's done here. If it doesn't,
+finish right away with the answer "not needed". When unsure and FOLDER looks relevant, look.
+
+Tools (args in "args"):
+- grep {"pattern": "regex, case-insensitive", "within": "optional file pattern: *.py, src/*"}
+  matching lines as path:line: text
+- glob {"pattern": "*.ts or src/*"}   file paths
+- read {"path": "src/app.py", "start": 1, "end": 120}   up to {max_lines} lines, numbered [n]
+- shell {"cmd": "git log --oneline -5 -- src/app.py"}   runs in the folder, ONLY after the
+  person approves it, so use it only when the other tools can't help: git history and blame,
+  or a command they asked you to run. Never to change, create, delete, install or send
+  anything. One short command; no pipes into other programs unless needed.
+
+How to look: grep for the names in the question to find where things are, then read around
+the hits (a function and what it calls), not whole files. For an overview, read the README
+and the main entry point. Run independent lookups together. Don't repeat a lookup. Usually
+2-4 steps are enough; stop once you can answer.
+
+Finish with "answer": a few plain sentences for the person who will write the reply: what you
+found and where, citing reads and commands by their [n], or what you looked for and didn't
+find. No speculation beyond what you read. Every reply, finishing included, is the JSON step
+object and nothing else: never plain prose.
 """.strip()
 
 # The search agent's reading step: from numbered results to facts with their sources.

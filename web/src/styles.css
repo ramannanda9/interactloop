@@ -275,3 +275,19 @@
     border: 1px solid var(--line); color: var(--muted); background: var(--surface); }
   .webtoggle.on { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); }
   .webtoggle:not(.on) { text-decoration: line-through; }
+  #folderToggle { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #folderToggle::before { content: "▤ "; font-weight: 400; }
+  .sources .host.file { font-family: var(--mono, ui-monospace, Menlo, monospace); font-weight: 500;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: initial; }
+
+/* A command the files agent asks to run */
+.asktorun { margin: 10px 0 4px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 12px;
+  background: var(--accent-bg); }
+.asktorun-head { margin: 0 0 6px; font-weight: 600; font-size: 14px; }
+.asktorun-cmd { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; background: var(--surface);
+  font: 13px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; }
+.asktorun-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+.asktorun .chipbtn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.asktorun-instead input { width: 100%; margin-top: 8px; padding: 7px 10px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--surface); color: inherit; font: inherit; font-size: 13px; }
+.asktorun-error { margin: 6px 0 0; color: var(--danger, #b3261e); font-size: 13px; }

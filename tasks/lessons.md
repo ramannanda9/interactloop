@@ -61,3 +61,12 @@
   names I can't verify.
 - **Rule:** When a real-model check "finds nothing", suspect the check script before the app
   (a swallowed error looked like "no search needed").
+
+## 2026-12-03 — Pitched a library feature without reading it
+- **Mistake:** Arguing for moving the files agent onto agent-harness, I said it would gain
+  "native tool calls". The harness ReAct loop is JSON in text, the same as my own loop; I
+  only found out after reading `agents/base.py`. Its approval gate was also terminal-only.
+- **Rule:** Before recommending a library or runtime for a capability, read the code path
+  that provides it (a grep is enough) and cite where. "It probably does X" is not a reason.
+- **Rule:** When reusing someone's saved permissions (harness allow rules), check how they
+  match before trusting them: first-word matching let `git log; rm -rf ~` through.

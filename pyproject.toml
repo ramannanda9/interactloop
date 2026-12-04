@@ -18,9 +18,9 @@ interactloop = "interactloop.app.cli:main"
 [project.optional-dependencies]
 # LLM clients (anthropic, openai, claude-code, openai-codex) via agent-harness.
 # [http]: reading links you paste, and the keyless search sources (GDELT, Wikipedia).
-agent = ["react-agent-harness[http]>=0.14"]
+agent = ["react-agent-harness[http]>=0.15"]
 # Search sources that are MCP servers (configured in ~/.interactloop/config.toml).
-search = ["react-agent-harness[http,mcp]>=0.14"]
+search = ["react-agent-harness[http,mcp]>=0.15"]
 # Local app: localhost server + web UI.
 app = ["fastapi>=0.110", "uvicorn>=0.30", "ag-ui-protocol>=1.0"]
 dev = ["pytest>=8", "ruff>=0.5", "httpx>=0.27", "fastapi>=0.110", "uvicorn>=0.30", "ag-ui-protocol>=1.0"]

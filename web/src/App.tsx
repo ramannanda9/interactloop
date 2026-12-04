@@ -259,6 +259,29 @@ function WebToggle() {
   );
 }
 
+/** Per conversation: may this one look through the folder the server was started in? */
+function FolderToggle() {
+  const loop = useLoop();
+  const folder = loop.web.folder;
+  if (!loop.canAnswer || !folder) return null;
+  return (
+    <button
+      type="button"
+      id="folderToggle"
+      className={`webtoggle${loop.filesOn ? " on" : ""}`}
+      aria-pressed={loop.filesOn}
+      title={
+        loop.filesOn
+          ? `May look through ${folder} (read-only; what it reads is sent to the model). Click to turn off for this conversation.`
+          : `Not looking at ${folder} in this conversation. Click to allow it.`
+      }
+      onClick={loop.toggleFiles}
+    >
+      {folder}
+    </button>
+  );
+}
+
 function Composer() {
   const loop = useLoop();
   const [text, setText] = useState("");
@@ -301,6 +324,7 @@ function Composer() {
             }
           }}
         />
+        <FolderToggle />
         <WebToggle />
         {loop.busy ? (
           <button type="button" className="send stop" aria-label="Stop" onClick={loop.stop}>

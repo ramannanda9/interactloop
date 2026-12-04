@@ -59,7 +59,7 @@ _ITEM_LISTS = {"items", "rows", "children", "notes", "nodes", "edges"}
 
 class Responder(Protocol):
     def respond(
-        self, payload: dict[str, Any], web: bool = True
+        self, payload: dict[str, Any], web: bool = True, files: bool = True
     ) -> AsyncIterator[tuple[str, Any]]: ...
 
 
@@ -190,13 +190,19 @@ class Conversation:
             )
             answer = None
             web = props.get("web") is not False  # the conversation's web toggle
-            async for kind, value in self.responder.respond(payload, web=web):
+            files = props.get("files") is not False  # and its folder toggle
+            async for kind, value in self.responder.respond(payload, web=web, files=files):
                 if kind == "say":
                     yield TextMessageContentEvent(
                         type=EventType.TEXT_MESSAGE_CONTENT, message_id=message_id, delta=value
                     )
                 elif kind == "status":  # "Searching the web for …" on the pending slot
                     yield _delta("add", f"{slot}/status", value)
+                elif kind == "approval":  # a command waiting for the person, or answered
+                    if value is not None:
+                        yield _delta("add", f"{slot}/approval", value)
+                    else:
+                        yield _delta("remove", f"{slot}/approval")
                 else:
                     answer = value
             yield TextMessageEndEvent(type=EventType.TEXT_MESSAGE_END, message_id=message_id)

@@ -95,6 +95,40 @@ environment at startup, and a source whose variable isn't set is skipped with a 
 
 The model is always told today's date.
 
+### Looking at your files
+
+Start it inside a project and answers can look through that folder:
+
+```bash
+cd ~/dev/myproject && interactloop serve     # or: interactloop serve --root ~/dev/myproject
+```
+
+Ask "how does auth work here?" or "explore this" and the files agent looks through the folder
+before the answer: an agent-harness ReAct agent on the same small model as search, with four
+tools. `grep`, `glob` and `read` run on their own; the answer cites the lines they read
+(`src/auth.py:10-60`), and a citation opens the file at those lines. Questions that aren't
+about the folder ("what's a mutex?") don't read anything.
+
+`shell` (git history, or a command you asked for) never runs without you: the page shows the
+exact command and waits. **Run once**, **Allow "git" this session** (every command starting
+with that word, until the server restarts), **Don't run**, or type what to do instead. This
+is agent-harness's approval gate (HITL) answered from the page instead of a terminal, so
+"always allow" rules you saved in other agent-harness apps
+(`~/.agent-harness/policies/tool_policy.json`) apply here too. A chained, piped or
+redirected command (`;`, `&`, `|`, `` ` ``, `$(`, `<`, `>`) is never covered by a word rule:
+it always asks.
+
+- `grep`, `glob` and `read` are read-only and stay inside the folder: `..` and symlinks out
+  are refused. Commands run in the folder after you approve them, stop after 30s, and stop
+  with the answer when you press Stop.
+- Skips what git ignores (or the usual build and dependency folders outside git), `.env`
+  files, keys and certificates, credential files, `*.local.*`, binaries and files over 512 KB.
+- Never your home folder or `/` by default: started there, it reads no files unless you name
+  a folder with `--root`. `--no-files` turns it off; the folder button by the composer turns
+  it off for one conversation.
+- What it reads is sent to your model provider with the question, like everything else in
+  the conversation.
+
 ## How it works
 
 | Piece | What it does |

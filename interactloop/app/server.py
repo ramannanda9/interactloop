@@ -6,21 +6,30 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import html
 import time
 from importlib import resources
 
 from ag_ui.core import RunAgentInput
 from ag_ui.encoder import EventEncoder
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from interactloop.conversation import Conversation
+from interactloop.files import FileError
+
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 class Rename(BaseModel):
     title: str
+
+
+class Approve(BaseModel):
+    decision: str  # once | session | no | instead
+    text: str = ""
 
 
 def create_app(convo: Conversation, llm_label: str | None = None, clock=time.time) -> FastAPI:
@@ -57,6 +66,33 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
         """Since the server started: model calls and tokens, searches per source."""
         meter = getattr(convo.responder, "meter", None)
         return meter.snapshot() if meter is not None else {}
+
+    @app.post("/api/approvals/{approval_id}")
+    async def approve(request: Request, approval_id: str, body: Approve) -> dict:
+        """The person's answer to a command the files agent asked to run. No lock: the run
+        that asked is holding it, waiting for exactly this."""
+        approvals = getattr(convo.responder, "approvals", None)
+        if request.url.hostname not in LOCAL_HOSTS:
+            raise HTTPException(403, "only from this machine")
+        if approvals is None or not approvals.answer(approval_id, body.decision, body.text):
+            raise HTTPException(404, "nothing is waiting for that (answered, stopped or timed out)")
+        return {"ok": True}
+
+    @app.get("/api/file", response_class=HTMLResponse)
+    async def file(request: Request, path: str) -> str:
+        """A file the answer cited, with line numbers (#L12 jumps to line 12). Only files
+        the files agent could read, and only to this machine: a page elsewhere that points
+        its own hostname at 127.0.0.1 (DNS rebinding) is refused by name."""
+        files = getattr(convo.responder, "files", None)
+        if files is None:
+            raise HTTPException(404, "no folder is open")
+        if request.url.hostname not in LOCAL_HOSTS:
+            raise HTTPException(403, "only from this machine")
+        try:
+            rel, lines = files.whole(path)
+        except FileError as exc:
+            raise HTTPException(404, str(exc)) from None
+        return _file_page(rel, lines)
 
     @app.get("/api/threads")
     async def threads() -> list[dict]:
@@ -104,5 +140,20 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
 def _describe(responder) -> dict:
     """What looking things up can do: {builtin, sources, fetch}; all off without an LLM."""
     if responder is None or not hasattr(responder, "describe"):
-        return {"builtin": False, "sources": [], "fetch": False}
+        return {"builtin": False, "sources": [], "fetch": False, "folder": None}
     return responder.describe()
+
+
+def _file_page(rel: str, lines: list[str]) -> str:
+    rows = "".join(
+        f'<tr id="L{i}"><td class="n">{i}</td><td><pre>{html.escape(line)}</pre></td></tr>'
+        for i, line in enumerate(lines, 1)
+    )
+    return f"""<!doctype html><meta charset="utf-8"><title>{html.escape(rel)}</title>
+<style>body{{margin:0;font:13px/1.5 ui-monospace,Menlo,monospace;background:#fbfaf8;color:#222}}
+h1{{font-size:14px;margin:0;padding:10px 16px;border-bottom:1px solid #e4e0da;position:sticky;
+top:0;background:#fbfaf8}}table{{border-collapse:collapse}}pre{{margin:0;white-space:pre-wrap}}
+td.n{{color:#999;text-align:right;padding:0 12px 0 16px;user-select:none;vertical-align:top}}
+tr:target{{background:#fff3c4}}@media(prefers-color-scheme:dark){{body,h1{{background:#1c1b1a;
+color:#ddd}}h1{{border-color:#333}}tr:target{{background:#4a4020}}}}</style>
+<h1>{html.escape(rel)}</h1><table>{rows}</table>"""

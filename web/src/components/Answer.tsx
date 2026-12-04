@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { changedLines } from "../lib/diff";
 import { get } from "../lib/paths";
 import { useLoop } from "../loop";
-import type { Answer as AnswerT } from "../types";
+import type { Answer as AnswerT, Approval } from "../types";
 import { CodeBlock } from "./CodeBlock";
 import { Cites, RichText } from "./RichText";
 import { View } from "./View";
@@ -54,11 +54,12 @@ export function Answer({
       </p>
       {slot.pending ? (
         <>
-          {slot.status && (
+          {slot.status && !slot.approval && (
             <p className="searching" role="status">
               {slot.status}
             </p>
           )}
+          {slot.approval && <AskToRun key={slot.approval.id} req={slot.approval} />}
           <div className="skeleton" />
         </>
       ) : (
@@ -84,6 +85,64 @@ export function Answer({
       )}
     </div>
     </Cites.Provider>
+  );
+}
+
+/** The files agent wants to run a command: nothing runs until you say so. */
+function AskToRun({ req }: { req: Approval }) {
+  const [instead, setInstead] = useState("");
+  const [sent, setSent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const answer = (decision: "once" | "session" | "no" | "instead", text = "") => {
+    setSent(true);
+    fetch(`/api/approvals/${encodeURIComponent(req.id)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision, text }),
+    })
+      .then((r) => {
+        if (!r.ok) throw new Error(r.status === 404 ? "Too late: it already moved on." : `Failed: ${r.status}`);
+      })
+      .catch((e) => (setError(String(e.message ?? e)), setSent(false)));
+  };
+  return (
+    <div className="asktorun" role="alertdialog" aria-label="Allow this command?">
+      <p className="asktorun-head">Run this in {req.folder}?</p>
+      <pre className="asktorun-cmd">{req.cmd}</pre>
+      <div className="asktorun-buttons">
+        <button className="chipbtn primary" disabled={sent} onClick={() => answer("once")}>
+          Run once
+        </button>
+        {req.word && (
+          <button
+            className="chipbtn"
+            disabled={sent}
+            title={`Every command starting with “${req.word}” runs without asking until the server restarts.`}
+            onClick={() => answer("session")}
+          >
+            Allow “{req.word}” this session
+          </button>
+        )}
+        <button className="chipbtn" disabled={sent} onClick={() => answer("no")}>
+          Don’t run
+        </button>
+      </div>
+      <form
+        className="asktorun-instead"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (instead.trim()) answer("instead", instead.trim());
+        }}
+      >
+        <input
+          value={instead}
+          disabled={sent}
+          placeholder="Or tell it what to do instead…"
+          onChange={(e) => setInstead(e.target.value)}
+        />
+      </form>
+      {error && <p className="asktorun-error">{error}</p>}
+    </div>
   );
 }
 
@@ -120,7 +179,7 @@ function paragraphs(text: string) {
   ));
 }
 
-/** Where a web-searched answer came from: the sources its text cited, in citation order. */
+/** Where an answer came from: the files and pages its text cited, in citation order. */
 function Sources({ slot }: { slot: AnswerT }) {
   const host = (url: string) => {
     try {
@@ -136,11 +195,17 @@ function Sources({ slot }: { slot: AnswerT }) {
       </p>
       <ol>
         {slot.sources!.map((s) => (
-          <li key={s.url}>
-            <a href={s.url} target="_blank" rel="noopener noreferrer">
+          <li key={s.n ?? s.url}>
+            <a href={s.url || undefined} target="_blank" rel="noopener noreferrer" title={s.url ? undefined : "Output of a command run in your folder"}>
               {s.n && <span className="n">{s.n}</span>}
-              <span className="host">{host(s.url)}</span>
-              {s.title && s.title !== s.url && <span className="title">{s.title}</span>}
+              {!s.url || s.url.startsWith("/api/file") ? (
+                <span className="host file">{s.title}</span>
+              ) : (
+                <>
+                  <span className="host">{host(s.url)}</span>
+                  {s.title && s.title !== s.url && <span className="title">{s.title}</span>}
+                </>
+              )}
             </a>
           </li>
         ))}

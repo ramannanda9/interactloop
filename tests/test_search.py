@@ -601,7 +601,12 @@ def test_configured_sources_win_over_the_models_own_search(store) -> None:  # no
     source = FakeSource("news")
     with_sources = _agent(SearchingLLM(), AgentLLM({"search": []}), [source])
     assert with_sources.builtin is False
-    assert with_sources.describe() == {"builtin": False, "sources": ["news"], "fetch": True}
+    assert with_sources.describe() == {
+        "builtin": False,
+        "sources": ["news"],
+        "fetch": True,
+        "folder": None,
+    }
     alone = HarnessResponder(SearchingLLM())  # nothing configured: its own search
     assert alone.builtin is True and alone.describe()["sources"] == []
     collect(Conversation(store, alone), run_input(message="India news?"))

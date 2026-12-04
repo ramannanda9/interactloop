@@ -5,6 +5,8 @@ interactloop serve --provider claude-code   # subscription OAuth
 interactloop serve --provider none          # no LLM (UI only; runs report the missing LLM)
 interactloop serve --search-source news     # only this configured search source
 interactloop serve --no-web-search          # never fetch or search anything
+interactloop serve --root ~/dev/project     # look at this folder (default: where you start it)
+interactloop serve --no-files               # never read local files
 
 Search sources and defaults live in ~/.interactloop/config.toml (see interactloop.settings).
 """
@@ -17,6 +19,7 @@ import sys
 from pathlib import Path
 
 from interactloop.conversation import Conversation, ThreadStore
+from interactloop.files import usable_root
 from interactloop.llm.providers import PROVIDERS
 from interactloop.settings import ConfigError, SearchConfig, load_config
 
@@ -29,12 +32,15 @@ def build_conversation(
     db: str | None,
     web_search: bool = True,
     config: SearchConfig | None = None,
+    root: Path | None = None,
 ) -> tuple[Conversation, str | None]:
+    """`root`: the folder the files agent may look through (None: no local files)."""
     responder, label = None, None
     config = config or SearchConfig()
     if not web_search:
         config.mode, config.fetch = "off", False
     if provider != "none":
+        from interactloop.files import LocalFiles
         from interactloop.llm import HarnessResponder, ProviderError, build_llm
         from interactloop.search import SearchCache, WebSearch
 
@@ -45,9 +51,14 @@ def build_conversation(
                 db = db or _default_db()
                 ttl = config.cache_minutes * 60
                 search = WebSearch(config, cache=SearchCache(db, ttl) if ttl else None)
-            small = search_model(config.model, label, build_llm) if config.enabled else None
+            helpers = config.enabled or root is not None
+            small = search_model(config.model, label, build_llm) if helpers else None
             responder = HarnessResponder(
-                llm, search=search, config=config, search_llm=small[0] if small else None
+                llm,
+                search=search,
+                config=config,
+                search_llm=small[0] if small else None,
+                files=LocalFiles(root) if root else None,
             )
             responder.search_model = small[1] if small else None
         except ProviderError as exc:
@@ -93,6 +104,15 @@ def main(argv: list[str] | None = None) -> None:
         action="store_false",
         help="never search the web or read links",
     )
+    serve.add_argument(
+        "--root",
+        default=None,
+        metavar="FOLDER",
+        help="the folder answers may look through (default: the one you start in)",
+    )
+    serve.add_argument(
+        "--no-files", dest="files", action="store_false", help="never read local files"
+    )
     args = parser.parse_args(argv)
 
     import uvicorn
@@ -115,7 +135,16 @@ def main(argv: list[str] | None = None) -> None:
     for warning in config.warnings:
         print(f"note: {warning}", file=sys.stderr)
 
-    convo, label = build_conversation(args.provider, args.model, args.db, args.web_search, config)
+    root = None
+    if args.files:
+        root, why = usable_root(args.root or Path.cwd(), explicit=args.root is not None)
+        if root is None and args.root:
+            sys.exit(f"error: --root: {why}")
+        if root is None:
+            print(f"note: no local files ({why}); use --root FOLDER to pick one", file=sys.stderr)
+    convo, label = build_conversation(
+        args.provider, args.model, args.db, args.web_search, config, root
+    )
     print(
         f"interactloop → http://127.0.0.1:{args.port}  (LLM: {label or 'none'};"
         f" {describe_web(convo)})"
@@ -156,7 +185,8 @@ def describe_web(convo: Conversation) -> str:
     search = f"search: {' + '.join(parts)}" if parts else "no web search"
     if d["sources"] and getattr(r, "search_model", None):
         search += f" (agent: {r.search_model})"
-    return search + (", reads links" if d["fetch"] else "")
+    search += ", reads links" if d["fetch"] else ""
+    return search + (f"; files: {d['folder']}" if d.get("folder") else "")
 
 
 if __name__ == "__main__":

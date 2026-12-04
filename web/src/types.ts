@@ -77,6 +77,8 @@ export interface Answer {
   fixes?: string;
   /** While pending: what's happening ("Searching the web for …", "Reading example.com…"). */
   status?: string;
+  /** While pending: a command the files agent wants to run, waiting for your answer. */
+  approval?: Approval;
   /** What was searched, and the sources used; `n` matches the [n] citations in the text. */
   searches?: string[];
   sources?: Source[];
@@ -90,6 +92,15 @@ export interface ThreadState {
 }
 
 export const emptyState = (): ThreadState => ({ turns: [], opened: [] });
+
+export interface Approval {
+  id: string;
+  tool: string;
+  cmd: string;
+  /** The command's first word: "allow for this session" covers every command starting with it. */
+  word: string;
+  folder: string;
+}
 
 export interface Source {
   url: string;
@@ -112,4 +123,6 @@ export interface WebInfo {
   builtin: boolean;
   sources: string[];
   fetch: boolean;
+  /** The folder answers may look through (where the server was started), or null. */
+  folder: string | null;
 }

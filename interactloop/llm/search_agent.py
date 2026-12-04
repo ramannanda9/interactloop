@@ -49,15 +49,16 @@ class Gathered:
     notes: list[str] = field(default_factory=list)  # sources that failed, links not read
     searches: list[str] = field(default_factory=list)
     failed: set[str] = field(default_factory=set)  # sources that failed this turn
+    folder_notes: str = ""  # the files agent's own summary of what it found
 
     def payload(self) -> dict[str, Any]:
         """What the answering model is given."""
         out: dict[str, Any] = {}
         if self.sources:
-            keep = (
-                ("url", "title", "date")
+            keep = (  # "content": a local file's excerpt, always given whole
+                ("url", "title", "date", "content")
                 if self.findings is not None
-                else ("url", "title", "date", "snippet")
+                else ("url", "title", "date", "snippet", "content")
             )
             out["SOURCES"] = [
                 {"n": i + 1, **{k: s[k] for k in keep if s.get(k)}}
@@ -69,7 +70,27 @@ class Gathered:
                 out["NOT_FOUND"] = self.missing
         if self.notes:
             out["SOURCE_NOTES"] = self.notes
+        if self.folder_notes:
+            out["FOLDER_NOTES"] = self.folder_notes
         return out
+
+    def then(self, other: Gathered) -> Gathered:
+        """This, followed by `other`: its sources numbered after ours, its findings' "from"
+        moved along with them."""
+        shift = len(self.sources)
+        findings = self.findings
+        if other.findings is not None:
+            moved = [{**f, "from": [n + shift for n in f["from"]]} for f in other.findings]
+            findings = (findings or []) + moved
+        return Gathered(
+            sources=self.sources + other.sources,
+            findings=findings,
+            missing=other.missing or self.missing,
+            notes=sorted(set(self.notes) | set(other.notes)),
+            searches=self.searches + other.searches,
+            failed=self.failed | other.failed,
+            folder_notes=self.folder_notes or other.folder_notes,
+        )
 
 
 class SearchAgent:

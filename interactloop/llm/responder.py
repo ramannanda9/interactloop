@@ -16,6 +16,10 @@ page can say what's happening during the pause):
   them as [n]. Only numbers that exist become sources, so links are never invented.
 
 All of it is off for a conversation whose web toggle is off.
+
+Started inside a folder, the files agent (same small model) first looks through that folder
+when the question is about it, and the answer cites the excerpts it read as [n]. That is off
+for a conversation whose folder toggle is off.
 """
 
 from __future__ import annotations
@@ -28,6 +32,8 @@ import re
 from collections.abc import AsyncIterator
 from typing import Any
 
+from interactloop.files import LocalFiles
+from interactloop.llm.files_agent import Approvals, FilesAgent
 from interactloop.llm.json_call import LLMOutputError, UsageMeter, complete_json, parse_json_text
 from interactloop.llm.prompts import (
     RESPOND_SYSTEM,
@@ -63,6 +69,7 @@ class HarnessResponder:
         config: SearchConfig | None = None,
         fetcher: Any = None,
         search_llm: Any = None,
+        files: LocalFiles | None = None,
     ) -> None:
         self._llm = llm
         self._max_tokens = max_tokens
@@ -86,6 +93,11 @@ class HarnessResponder:
             search_llm or llm, self.searcher, self.config, fetcher, meter=self.meter
         )
         self.search_model = getattr(search_llm, "model", None)
+        self.files = files
+        self.approvals = Approvals()  # commands waiting for the person (see files_agent)
+        self.files_agent = (
+            FilesAgent(search_llm or llm, files, self.meter, self.approvals) if files else None
+        )
 
     @property
     def web_search(self) -> bool:
@@ -97,25 +109,34 @@ class HarnessResponder:
             "builtin": self.builtin,
             "sources": self.searcher.names if self.searcher else [],
             "fetch": self.fetch,
+            "folder": self.files.name if self.files else None,
         }
 
     def search_label(self) -> str | None:
         return self.search_model
 
     async def respond(
-        self, payload: dict[str, Any], web: bool = True
+        self, payload: dict[str, Any], web: bool = True, files: bool = True
     ) -> AsyncIterator[tuple[str, Any]]:
-        """Yields ("status", text)* and ("say", text_delta)* as they happen, then exactly
-        one ("answer", {say, view?, code?, followups, sources?, searches?}).
-        `web=False` (the conversation's web toggle is off): nothing is fetched or searched."""
+        """Yields ("status", text)*, ("approval", request | None)* and ("say", text_delta)*
+        as they happen, then exactly one ("answer", {say, view?, code?, followups, sources?,
+        searches?}).
+        `web=False` (the conversation's web toggle is off): nothing is fetched or searched.
+        `files=False` (its folder toggle is off): no local file is read."""
         builtin = web and self.builtin
         got = Gathered()
+        if files and self.files_agent is not None:
+            async for kind, value in self.files_agent.run(payload):
+                if kind == "done":
+                    got = value
+                else:
+                    yield kind, value
         if web and (self.fetch or self.searcher is not None):
             async for kind, value in self.agent.run(payload, search=not builtin):
                 if kind == "status":
                     yield "status", value
                 else:
-                    got = value
+                    got = got.then(value)
         numbered = got.sources
         searches = list(got.searches)
         payload = {**payload, **got.payload()}
