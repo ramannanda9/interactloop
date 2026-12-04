@@ -18,6 +18,7 @@ gets the raw results instead, as before.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -38,6 +39,7 @@ MAX_RESULTS = 10  # numbered results kept per round
 MAX_SOURCES_TOTAL = 16
 MAX_FINDINGS = 12
 MAX_FACT = 300
+FIRST_PAGE_WAIT = 6.0  # seconds a first answer waits for pages
 DEEPER_TRIES = 4  # results tried when going deeper, to find MAX_PAGES readable ones
 MIN_PAGE_TEXT = 600  # less than this, and a page was mostly not an article
 
@@ -135,18 +137,32 @@ class SearchAgent:
                 await self._search(plan, got)
                 budget -= len(plan)
 
-        # Going deeper: snippets are what the first answer already had. Open the top
-        # results until MAX_PAGES pages with real text are read (a video or index page
-        # has little: it doesn't count).
-        if "DEEPER" in payload and self.config.fetch:
-            for result in [s for s in got.sources if "content" not in s][:DEEPER_TRIES]:
-                if opened >= MAX_PAGES:
-                    break
-                yield "status", f"Reading {_host(result['url'])}…"
-                page = await self._open(result["url"], got)
-                if page is not None and _has_text(page):
-                    result["content"] = page["content"]
-                    opened += 1
+        # Snippets name things but rarely explain them: open the top results until
+        # MAX_PAGES pages with real text are read (a video or index page has little, and
+        # doesn't count). Going deeper, one at a time, to be sure of two good pages; for
+        # a first answer, at once and briefly, so it stays quick.
+        want = MAX_PAGES - opened
+        candidates = [s for s in got.sources if "content" not in s]
+        if want > 0 and candidates and self.config.fetch:
+            if "DEEPER" in payload:
+                for result in candidates[:DEEPER_TRIES]:
+                    if opened >= MAX_PAGES:
+                        break
+                    yield "status", f"Reading {_host(result['url'])}…"
+                    page = await self._open(result["url"], got)
+                    if page is not None and _has_text(page):
+                        result["content"] = page["content"]
+                        opened += 1
+            else:
+                tries = candidates[: want + 1]
+                yield "status", "Reading " + ", ".join(_host(r["url"]) for r in tries) + "…"
+                pages = await asyncio.gather(
+                    *(self._open(r["url"], got, quiet=True, wait=FIRST_PAGE_WAIT) for r in tries)
+                )
+                for result, page in zip(tries, pages):
+                    if page is not None and _has_text(page) and opened < MAX_PAGES:
+                        result["content"] = page["content"]
+                        opened += 1
 
         if not got.sources:
             yield "done", got
@@ -165,14 +181,18 @@ class SearchAgent:
                 await self._digest(payload, got)
         yield "done", got
 
-    async def _open(self, url: str, got: Gathered) -> dict[str, str] | None:
+    async def _open(
+        self, url: str, got: Gathered, quiet: bool = False, wait: float | None = None
+    ) -> dict[str, str] | None:
         """The page, its text also as "content" (given to the answer whole, not only as
-        digested facts), or None with a note."""
+        digested facts), or None with a note (`quiet`: without one, since the snippet
+        still stands and nobody asked for that page)."""
         try:
-            page = await read_page(url, self._fetcher)
+            page = await asyncio.wait_for(read_page(url, self._fetcher), wait)
         except Exception as exc:  # noqa: BLE001 — a page we can't read is a note
             log.info("could not read %s: %r", url, exc)
-            got.notes.append(f"couldn't read {_host(url)}")
+            if not quiet:
+                got.notes.append(f"couldn't read {_host(url)}")
             return None
         return {**page, "content": page.get("snippet") or ""}
 
@@ -182,8 +202,13 @@ class SearchAgent:
         results, failed = await self.searcher.search(plan)
         got.failed |= {note.split(" ", 1)[0] for note in failed}  # "<name> failed|timed out"
         known = {s["url"] for s in got.sources}
+        new = []
+        for r in results:  # the same page from two queries or sources: once
+            if r["url"] not in known:
+                known.add(r["url"])
+                new.append(r)
         room = MAX_SOURCES_TOTAL - len(got.sources)
-        got.sources += [r for r in results if r["url"] not in known][: min(MAX_RESULTS, room)]
+        got.sources += new[: min(MAX_RESULTS, room)]
         got.notes = sorted(set(got.notes) | set(failed))
 
     async def _plan(self, payload: dict[str, Any]) -> list[tuple[str, str | None]]:

@@ -266,6 +266,7 @@ def test_only_http_links_are_read_and_bad_responses_raise() -> None:
 
 def _generic(llm, source, **kw) -> HarnessResponder:
     cfg = kw.pop("config", SearchConfig())
+    kw.setdefault("fetcher", FakeFetch({}))  # pages are opened: never the real network
     return HarnessResponder(llm, search=WebSearch(cfg, [source]), config=cfg, **kw)
 
 
@@ -494,6 +495,7 @@ class AgentLLM:
 
 def _agent(answer_llm, agent_llm, sources, **kw) -> HarnessResponder:
     cfg = kw.pop("config", SearchConfig())
+    kw.setdefault("fetcher", FakeFetch({}))  # pages are opened: never the real network
     return HarnessResponder(
         answer_llm, search=WebSearch(cfg, sources), config=cfg, search_llm=agent_llm, **kw
     )
@@ -531,7 +533,11 @@ def test_the_agent_searches_reads_and_hands_the_answer_a_digest(store) -> None: 
     assert "FINDINGS" in answer.calls[0]["system"]
 
     statuses = [d["value"] for d in deltas(events) if d["path"].endswith("/status")]
-    assert statuses == ["Searching news for “india news this week”…", "Reading 3 results…"]
+    assert statuses == [
+        "Searching news for “india news this week”…",
+        "Reading n1.example, n2.example, n3.example…",  # opened at once; none loads here
+        "Reading 3 results…",
+    ]
     turn = store.get("t1")["turns"][0]
     assert turn["say"] == "The bill passed [2]. Rains eased [3]."
     assert [s["n"] for s in turn["sources"]] == [2, 3]
@@ -559,7 +565,7 @@ def test_the_agent_searches_once_more_for_what_is_missing(store) -> None:  # noq
     events = collect(Conversation(store, _agent(answer, agent, [news], config=cfg)), run_input())
     assert news.queries == ["election", "turnout figures"]
     statuses = [d["value"] for d in deltas(events) if d["path"].endswith("/status")]
-    assert statuses[2] == "Searching again: news for “turnout figures”…"
+    assert statuses[3] == "Searching again: news for “turnout figures”…"
     given = json.loads(answer.calls[0]["messages"][0]["content"])
     assert [f["from"] for f in given["FINDINGS"]] == [[1], [2]]
     assert store.get("t1")["turns"][0]["searches"] == ["election", "turnout figures"]
@@ -706,7 +712,10 @@ def test_going_deeper_reads_the_articles_the_item_cites(store) -> None:  # noqa:
     )
     convo = Conversation(store, _agent(answer, agent, [source], fetcher=fetch))
     collect(convo, run_input(message="What's in the news?"))
-    assert fetch.urls == []  # the first answer reads no pages
+    # A first answer opens the top results at once (two wanted, one spare); this fake
+    # result page is too short to count, so their snippets stand.
+    assert sorted(fetch.urls) == ["https://n1.example", "https://n2.example", "https://n3.example"]
+    fetch.urls.clear()
 
     path = "/turns/0/view/items/0"
     events = collect(convo, run_input(action="deeper", path=path))
@@ -777,3 +786,27 @@ def test_going_deeper_opens_the_top_results_skipping_pages_without_text(store) -
     assert "content" not in by_url["https://n4.example"]  # two pages were enough
     assert "couldn't read n2.example" in given["SOURCE_NOTES"]
     assert "read in full" in answer.calls[1]["system"]
+
+
+def test_a_first_answer_opens_the_top_results_and_drops_repeats(store) -> None:  # noqa: F811
+    story = "<html><title>Loops</title><body><p>" + "Looped layers share weights. " * 40
+    long_page = {"status": 200, "content_type": "text/html", "body": story + "</p></body>"}
+    fetch = FakeFetch({"https://n2.example": long_page, "https://n3.example": long_page})
+    twice = [_r(1), _r(2), _r(2), _r(3), _r(4)]  # n2 found twice
+    source = FakeSource("news", {"transformer advances": twice})
+    agent = AgentLLM(
+        {"search": [{"q": "transformer advances", "source": "news"}]},
+        {"findings": [{"fact": "Looped layers share weights.", "from": [2]}]},
+    )
+    answer = StreamingLLM(reply("Looped models [2].", {"followups": []}))
+    collect(
+        Conversation(store, _agent(answer, agent, [source], fetcher=fetch)),
+        run_input(message="Recent transformer advances?"),
+    )
+    given = json.loads(answer.calls[0]["messages"][0]["content"])
+    assert [s["url"] for s in given["SOURCES"]] == [f"https://n{i}.example" for i in (1, 2, 3, 4)]
+    assert sorted(fetch.urls) == ["https://n1.example", "https://n2.example", "https://n3.example"]
+    has_text = [s["url"] for s in given["SOURCES"] if "content" in s]
+    assert has_text == ["https://n2.example", "https://n3.example"]
+    assert "SOURCE_NOTES" not in given  # n1 didn't load: its snippet stands, nothing to say
+    assert "Never talk about the sources themselves" in answer.calls[0]["system"]

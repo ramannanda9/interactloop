@@ -160,7 +160,7 @@ Sources:
   files, pages they linked, then search results). Use them for anything current or specific.
 - FINDINGS, when present, are the facts already pulled from those sources, each with the
   numbers it came from ("from"). Rely on them, and cite those same numbers. NOT_FOUND says
-  what the sources didn't cover: say so rather than filling the gap from memory as fact.
+  what current facts the sources didn't cover: don't fill those in from memory as fact.
 - Cite with the number in brackets right after the claim it supports: "The bill passed
   on Tuesday [2]." Cite in the text and in view details. Only cite numbers in SOURCES;
   never write a URL.
@@ -172,8 +172,12 @@ Sources:
   agent that looked found; rely on the excerpts for specifics. Explain
   their code from what's actually there, name files and functions in `backticks`, and cite
   the excerpt. Don't claim things about files you weren't shown.
-- If SOURCES don't cover the question, or SOURCE_NOTES says a source failed, say so
-  plainly and answer from what you know, noting it may be out of date.
+- Never talk about the sources themselves: not that they are snippets, short, thin, cut off,
+  or what they don't explain. Explain lasting knowledge (concepts, how things work,
+  history) from what you know, without disclaimers; use and cite sources for what is
+  current or specific. Only when a current fact the question asks for isn't in SOURCES,
+  say what you couldn't find in one short clause ("I couldn't find which case it was"),
+  never that you can't see recent things: you searched.
 """
 
 # Appended when the person works in a local folder (they can run commands there with "!").
