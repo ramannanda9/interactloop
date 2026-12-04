@@ -682,3 +682,98 @@ def test_searches_are_counted_per_source_and_cache_hits_are_free(tmp_path, store
     assert usage["calls"] >= 4  # plan + digest per answer, on the search agent's model
     assert paid.queries == ["q"]
     assert SearchConfig().max_searches == 2
+
+
+def test_going_deeper_reads_the_articles_the_item_cites(store) -> None:  # noqa: F811
+    """The first answer saw search snippets ("the snippet doesn't say which case"); going
+    deeper into an item opens the pages it cites, so the details are there."""
+    source = FakeSource("news", {"news today": [_r(1), _r(2), _r(3)]})
+    first = {"followups": [], "view": {"type": "cards", "items": [
+        {"label": "Court case", "detail": "Justices heard a gun case [3], said [1]."},
+        {"label": "Other", "detail": "Something else [2]."},
+    ]}}  # fmt: skip
+    page = {"status": 200, "content_type": "text/html", "body": ARTICLE}
+    fetch = FakeFetch({"https://n3.example": page, "https://n1.example": page})
+    agent = AgentLLM(
+        {"search": [{"q": "news today", "source": "news"}]},
+        {"findings": [{"fact": "Gun case heard.", "from": [3]}]},
+        {"search": []},
+        {"findings": [{"fact": "The bank held rates at 5%.", "from": [1]}]},
+    )
+    answer = StreamingLLM(
+        reply("Today: a court case [3].", first),
+        reply("The case was about rates [1].", {"followups": []}),
+    )
+    convo = Conversation(store, _agent(answer, agent, [source], fetcher=fetch))
+    collect(convo, run_input(message="What's in the news?"))
+    assert fetch.urls == []  # the first answer reads no pages
+
+    path = "/turns/0/view/items/0"
+    events = collect(convo, run_input(action="deeper", path=path))
+    assert fetch.urls == ["https://n3.example", "https://n1.example"]  # in the order cited
+    statuses = [d["value"] for d in deltas(events) if d["path"].endswith("/status")]
+    assert statuses[:2] == ["Reading n3.example…", "Reading n1.example…"]
+    given = json.loads(answer.calls[1]["messages"][0]["content"])
+    assert given["FINDINGS"][0]["fact"] == "The bank held rates at 5%."
+    more = store.get("t1")["turns"][0]["view"]["items"][0]["more"][0]
+    assert more["sources"][0]["url"] == "https://n3.example"
+
+
+def test_going_deeper_with_the_web_off_reads_nothing(store) -> None:  # noqa: F811
+    first = {"followups": [], "view": {"type": "cards", "items": [
+        {"label": "Court case", "detail": "Justices heard a gun case [1]."},
+        {"label": "Other", "detail": "Something else."},
+    ]}}  # fmt: skip
+    fetch = FakeFetch({})
+    answer = StreamingLLM(reply("A case [1].", first), reply("More.", {"followups": []}))
+    convo = Conversation(store, HarnessResponder(answer, fetcher=fetch, search_llm=AgentLLM()))
+    collect(convo, run_input(message="News?", web=False))
+    collect(convo, run_input(action="deeper", path="/turns/0/view/items/1", web=False))
+    collect(convo, run_input(action="deeper", path="/turns/0/view/items/0", web=False))
+    assert fetch.urls == []
+
+
+def test_going_deeper_opens_the_top_results_skipping_pages_without_text(store) -> None:  # noqa: F811
+    """The item's own source is a video page (no article in it), so the search results
+    are opened until two pages with real text are read; the answer gets their text whole."""
+    story = "<html><title>Outage</title><body><p>" + "A router upgrade failed. " * 40
+    long_page = {"status": 200, "content_type": "text/html", "body": story + "</p></body>"}
+    video = {"status": 200, "content_type": "text/html", "body": ARTICLE}  # a few words
+    fetch = FakeFetch(
+        {
+            "https://n9.example": video,
+            "https://n1.example": long_page,
+            "https://n3.example": long_page,
+        }
+    )  # n2 fails to load
+    source = FakeSource("news", {"faa outage cause": [_r(1), _r(2), _r(3), _r(4)]})
+    first = {"followups": [], "view": {"type": "cards", "items": [
+        {"label": "FAA outage", "detail": "A contractor was blamed [1]."},
+        {"label": "Other", "detail": "Else."},
+    ]}}  # fmt: skip
+    agent = AgentLLM(
+        {"search": []},
+        {"search": [{"q": "faa outage cause", "source": "news"}]},
+        {"findings": [{"fact": "A router upgrade failed.", "from": [2]}]},
+    )
+    answer = StreamingLLM(reply("Outage [1].", first), reply("Router [2].", {"followups": []}))
+    convo = Conversation(store, _agent(answer, agent, [source], fetcher=fetch))
+    collect(convo, run_input(message="FAA?"))
+    state = store.get("t1")
+    state["turns"][0]["sources"] = [{"n": 1, "url": "https://n9.example", "title": "Video"}]
+    store.put("t1", state, 0.0)  # the item's [1] is a video page
+
+    collect(convo, run_input(action="deeper", path="/turns/0/view/items/0"))
+    assert fetch.urls == [
+        "https://n9.example",  # cited by the item: little text, doesn't count
+        "https://n1.example",
+        "https://n2.example",  # fails: a note, try the next
+        "https://n3.example",
+    ]
+    given = json.loads(answer.calls[1]["messages"][0]["content"])
+    by_url = {s["url"]: s for s in given["SOURCES"]}
+    assert by_url["https://n1.example"]["content"].startswith("A router upgrade failed.")
+    assert "A router upgrade failed." in by_url["https://n3.example"]["content"]
+    assert "content" not in by_url["https://n4.example"]  # two pages were enough
+    assert "couldn't read n2.example" in given["SOURCE_NOTES"]
+    assert "read in full" in answer.calls[1]["system"]

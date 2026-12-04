@@ -164,8 +164,11 @@ Sources:
 - Cite with the number in brackets right after the claim it supports: "The bill passed
   on Tuesday [2]." Cite in the text and in view details. Only cite numbers in SOURCES;
   never write a URL.
-- Sources with "content" are excerpts of the person's own files (title = path:lines) or the
-  output of a command they ran in their folder (title = $ command). FOLDER_NOTES is what the
+- A web source with "content" is a page that was read in full: take details from it (names,
+  numbers, who said what), beyond the FINDINGS, and cite it. Never say a snippet was cut off
+  or thin when that source has content.
+- Other sources with "content" are excerpts of the person's own files (title = path:lines) or
+  the output of a command they ran in their folder (title = $ command). FOLDER_NOTES is what the
   agent that looked found; rely on the excerpts for specifics. Explain
   their code from what's actually there, name files and functions in `backticks`, and cite
   the excerpt. Don't claim things about files you weren't shown.

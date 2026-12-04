@@ -257,6 +257,8 @@ class Conversation:
                 "original_question": turn["ask"],
                 "already_answered_here": [_summary(m) for m in more],
             }
+            if cited := _cited_links(state, path, item):
+                deeper["read"] = cited  # the articles behind it: read them this time
             entry: dict[str, Any] = {"id": _id(), "say": ""}
             if question:
                 deeper["question"] = entry["ask"] = question
@@ -340,6 +342,29 @@ def _item_at(state: dict, path: str) -> dict:
     if not isinstance(item, dict) or "label" not in item or "detail" not in item:
         raise RunError(f"not a tappable item: {path!r}")
     return item
+
+
+_CITE = re.compile(r"\[(\d+)\]")
+
+
+def _cited_links(state: dict, path: str, item: dict) -> list[str]:
+    """Links of the web sources an item cites ([n] in its label or detail), in order. Its
+    numbers belong to the nearest answer above it (the turn, or a "more" entry) that has
+    sources. The first answer saw only search snippets; going deeper reads the pages."""
+    parts = path.strip("/").split("/")
+    sources: list[dict] = []
+    for end in range(len(parts) - 1, 1, -1):
+        node = _resolve(state, "/" + "/".join(parts[:end]))
+        if isinstance(node, dict) and node.get("sources"):
+            sources = node["sources"]
+            break
+    by_n = {s.get("n"): str(s.get("url") or "") for s in sources}
+    links: list[str] = []
+    for n in _CITE.findall(f"{item['label']} {item['detail']}"):
+        url = by_n.get(int(n), "")
+        if url.startswith(("http://", "https://")) and url not in links:
+            links.append(url)
+    return links
 
 
 def _item_or_turn(state: dict, path: str) -> str:

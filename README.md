@@ -37,6 +37,9 @@ Nothing leaves your machine for this unless one of these applies:
 
 - **Links you paste are read.** The page is fetched (http/https only, size-capped) and
   given to the model. No key needed.
+- **Going deeper reads the articles.** A first answer works from search results (headlines
+  and snippets), so it stays quick. "Go deeper" on an item opens the pages that item cites
+  (two at most) and answers from their full text.
 - **The model's own search** is used when it has one: Anthropic models (`anthropic`,
   `claude-code`) with agent-harness 0.15 or later. Billed by Anthropic per search.
 - **Search sources you configure** are used by any other model. One small call decides
