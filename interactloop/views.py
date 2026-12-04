@@ -24,6 +24,7 @@ MAX_LABEL = 60
 MAX_DETAIL = 320
 MAX_SAY = 6000  # a safety bound, not a style rule: length is the model's call
 MAX_ITEMS = 8
+MAX_COMMANDS = 2  # suggested for the person to run in their folder
 MAX_FOLLOWUPS = 3
 MAX_SERIES = 3  # categorical palette validates all-pairs for 3 slots
 MAX_POINTS = 60
@@ -61,6 +62,15 @@ def validate_answer(data: dict[str, Any]) -> dict[str, Any]:
     out["followups"] = [
         _text(f, "followup", 90) for f in (data.get("followups") or []) if str(f).strip()
     ][:MAX_FOLLOWUPS]
+    commands = [
+        str(c).strip().removeprefix("!").removeprefix("$").strip()
+        for c in (data.get("commands") or [])
+        if isinstance(c, str)
+    ]
+    # Suggestions only: one line each, shown for the person to run with "!".
+    commands = [c for c in commands if c and "\n" not in c and len(c) <= 200][:MAX_COMMANDS]
+    if commands:
+        out["commands"] = commands
     return out
 
 

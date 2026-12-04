@@ -451,7 +451,7 @@ def test_web_off_for_a_conversation_searches_nothing(page, server) -> None:
     assert page.locator("#webToggle").get_attribute("aria-pressed") == "true"
 
 
-# ── the local folder: reading files, and asking before running a command ─────
+# ── the local folder: reading files, and running commands with "!" ────────────
 
 
 class FilesAgentLLM:
@@ -463,17 +463,14 @@ class FilesAgentLLM:
     async def complete(self, system, messages, **kwargs):
         task = json.loads(next(m for m in messages if m["role"] == "user")["content"])
         q = task["QUESTION"].lower()
-        plan = self.steps.setdefault(q, list(self._plan(q)))
-        return {"text": json.dumps(plan.pop(0))}
+        if not self.steps.get(q):  # a new question, or the same one asked again
+            self.steps[q] = list(self._plan(q))
+        return {"text": json.dumps(self.steps[q].pop(0))}
 
     @staticmethod
     def _plan(q: str):
         if "login" in q:
             yield {"thought": "", "action": "read", "args": {"path": "src/auth.py"}}
-        elif "history" in q:
-            yield {"thought": "", "action": "shell", "args": {"cmd": "echo three commits"}}
-        elif "chained" in q:
-            yield {"thought": "", "action": "shell", "args": {"cmd": "echo a; echo b"}}
         yield {"thought": "", "action": "finish", "answer": "done", "confidence": 1}
 
 
@@ -482,7 +479,10 @@ class FilesAnswerLLM:
         payload = json.loads(messages[0]["content"])
         sources = payload.get("SOURCES") or []
         say = f"From {sources[0]['title']} [1]." if sources else "Nothing was read."
-        yield f"{say}\n{VIEW_MARKER}\n{{}}"
+        extra = (
+            {"commands": ["git log -3 -- src/auth.py"]} if "login" in payload["QUESTION"] else {}
+        )
+        yield f"{say}\n{VIEW_MARKER}\n{json.dumps(extra)}"
 
 
 @pytest.fixture(scope="module")
@@ -503,19 +503,16 @@ def files_server(tmp_path_factory):
 
 @pytest.fixture
 def files_page(files_server):
-    from harness import hitl
-
-    saved = set(hitl._session_allowed)
-    hitl._session_allowed.clear()
     yield from _browse(files_server[0])
-    hitl._session_allowed.clear()
-    hitl._session_allowed.update(saved)
 
 
 def test_a_file_the_answer_read_is_cited_and_opens_at_its_lines(files_page, files_server) -> None:
     page, root = files_page, files_server[1]
     toggle = page.locator("#folderToggle")
     assert toggle.inner_text() == root.name and toggle.get_attribute("aria-pressed") == "true"
+    assert f"! command runs it in {root.name}" in page.locator("#input").get_attribute(
+        "placeholder"
+    )
     page.fill("#input", "How does login work?")
     page.keyboard.press("Enter")
     say = page.locator(".turn-wrap").last.locator(".say")
@@ -531,53 +528,65 @@ def test_a_file_the_answer_read_is_cited_and_opens_at_its_lines(files_page, file
     assert viewer.locator("#L1").inner_text().strip().endswith("def login(user):")
 
 
-def test_a_command_waits_for_approval_then_runs(files_page) -> None:
+def test_a_suggested_command_goes_in_the_input_not_straight_to_running(files_page) -> None:
     page = files_page
-    page.fill("#input", "What's the history here?")
+    page.fill("#input", "How does login work?")
     page.keyboard.press("Enter")
-    card = page.locator(".asktorun")
-    card.wait_for()
-    assert card.locator(".asktorun-cmd").inner_text() == "echo three commits"
-    page.wait_for_timeout(300)
-    assert page.locator(".caret").count() == 1  # still waiting: nothing ran, nothing answered
-    card.get_by_role("button", name="Run once").click()
+    chip = page.locator(".commands .chipbtn.cmd")
+    chip.wait_for()
     done(page)
-    assert page.locator(".asktorun").count() == 0
-    assert page.locator(".turn-wrap").last.locator(".say").inner_text() == (
-        "From $ echo three commits 1."
-    )
-    assert page.locator(".sources li").last.inner_text().endswith("$ echo three commits")
+    assert chip.inner_text() == "$ git log -3 -- src/auth.py"
+    turns = page.locator(".turn-wrap").count()
+    chip.click()
+    box = page.locator("#input")
+    page.wait_for_function("() => document.getElementById('input').value !== ''")
+    assert box.input_value() == "! git log -3 -- src/auth.py"
+    assert "command" in (box.get_attribute("class") or "")  # monospace: it's a command
+    page.wait_for_timeout(200)
+    assert page.locator(".turn-wrap").count() == turns  # nothing ran: Enter is yours
 
 
-def test_a_refused_command_does_not_run(files_page) -> None:
+def test_bang_shows_the_output_then_explains_it(files_page) -> None:
     page = files_page
-    page.fill("#input", "Show the history please")
+    page.fill("#input", "! printf 'one\\ntwo'")
     page.keyboard.press("Enter")
-    card = page.locator(".asktorun")
-    card.wait_for()
-    card.get_by_role("button", name="Don’t run").click()
+    term = page.locator(".turn-wrap").last.locator("figure.term")
+    term.wait_for()
+    assert term.locator("figcaption code").inner_text() == "$ printf 'one\\ntwo'"
+    assert term.locator("pre").inner_text() == "one\ntwo"
     done(page)
-    assert page.locator(".turn-wrap").last.locator(".say").inner_text() == "Nothing was read."
+    turn = page.locator(".turn-wrap").last
+    assert "command" in (turn.locator(".ask").get_attribute("class") or "")
+    say = turn.locator(".say")
+    assert say.inner_text() == "From $ printf 'one\\ntwo' 1."
+    cite = say.locator("a.cite")
+    assert cite.get_attribute("href") == f"#{term.get_attribute('id')}"
+    assert cite.get_attribute("target") is None  # jumps to the output, no new tab
+    cite.click()
+    assert page.evaluate("location.hash") == f"#{term.get_attribute('id')}"
 
 
-def test_a_chained_command_cannot_be_allowed_for_the_session(files_page) -> None:
+def test_a_failing_command_shows_its_exit_code(files_page) -> None:
     page = files_page
-    page.fill("#input", "Run the chained one")
+    page.fill("#input", "! ls no-such-dir")
     page.keyboard.press("Enter")
-    card = page.locator(".asktorun")
-    card.wait_for()
-    assert card.get_by_role("button", name="Run once").count() == 1
-    assert card.locator("button", has_text="this session").count() == 0
-    card.get_by_role("button", name="Don’t run").click()
+    term = page.locator(".turn-wrap").last.locator("figure.term.failed")
+    term.wait_for()
+    assert term.locator(".exit").inner_text().startswith("exit ")
     done(page)
 
 
-def test_folder_off_for_a_conversation_reads_nothing(files_page) -> None:
+def test_folder_off_means_no_files_and_no_commands(files_page) -> None:
     page = files_page
     toggle = page.locator("#folderToggle")
     toggle.click()
     assert toggle.get_attribute("aria-pressed") == "false"
+    assert "! command" not in page.locator("#input").get_attribute("placeholder")
     page.fill("#input", "How does login work?")
     page.keyboard.press("Enter")
     say = page.locator(".turn-wrap").last.locator(".say")
     say.filter(has_text="Nothing was read.").wait_for()  # answered at once: nothing looked at
+    done(page)
+    page.fill("#input", "! ls")
+    page.keyboard.press("Enter")
+    page.get_by_text("off for this conversation").wait_for()

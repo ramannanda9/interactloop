@@ -12,10 +12,15 @@ What it will not touch:
 
 Your home folder and the filesystem root are never used by default: starting there means no
 file access unless a folder is named with --root.
+
+Commands: `run` executes a command the person typed (`! git log -5`) in the folder. Only ever
+for the person's own input, never for the model: the files agent can only suggest commands.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import fnmatch
 import os
 import re
@@ -45,10 +50,25 @@ MAX_READ_LINES = 200
 MAX_HITS = 40
 MAX_LINE = 200
 LIST_TTL = 10.0  # seconds a listing is reused
+RUN_TIMEOUT = 30.0  # a command typed with !
+MAX_OUTPUT = 16_000  # characters of its output kept
 
 
 class FileError(ValueError):
     """A path that can't be read; the message says why."""
+
+
+@dataclass
+class Ran:
+    """A command and what it printed (stdout and stderr together)."""
+
+    cmd: str
+    output: str
+    exit: int | None  # None: stopped after RUN_TIMEOUT
+    cut: bool = False  # output was longer than MAX_OUTPUT
+
+    def as_dict(self) -> dict:
+        return {"cmd": self.cmd, "text": self.output, "exit": self.exit, "cut": self.cut}
 
 
 @dataclass
@@ -214,3 +234,34 @@ class LocalFiles:
         if b"\0" in data[:4096]:
             return None
         return data.decode("utf-8", "replace").splitlines()
+
+    # ── running what the person typed ─────────────────────────────────────────
+
+    async def run(self, cmd: str, timeout: float = RUN_TIMEOUT) -> Ran:
+        """Run `cmd` in the folder, no input, killed after `timeout` (or when cancelled:
+        Stop stops the command too, and anything it started)."""
+        proc = await asyncio.create_subprocess_shell(
+            cmd,
+            cwd=self.root,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env={**os.environ, "GIT_PAGER": "cat", "PAGER": "cat", "TERM": "dumb"},
+            start_new_session=True,  # its own process group, so a kill reaches its children
+        )
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+        except asyncio.TimeoutError:
+            await _kill(proc)
+            return Ran(cmd, f"(stopped after {timeout:.0f}s)", None)
+        except asyncio.CancelledError:
+            await _kill(proc)
+            raise
+        text = out.decode("utf-8", "replace").rstrip()
+        return Ran(cmd, text[:MAX_OUTPUT], proc.returncode, cut=len(text) > MAX_OUTPUT)
+
+
+async def _kill(proc: asyncio.subprocess.Process) -> None:
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(proc.pid, 9)
+    await proc.wait()

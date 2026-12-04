@@ -246,7 +246,8 @@ def test_no_llm_reports_instead_of_crashing(store) -> None:
 
 def test_http_endpoint_streams_ag_ui_sse(store) -> None:
     llm = StreamingLLM(reply("A vaccine trains memory cells.", STEPS))
-    client = TestClient(create_app(Conversation(store, HarnessResponder(llm)), "fake:model"))
+    app = create_app(Conversation(store, HarnessResponder(llm)), "fake:model")
+    client = TestClient(app, base_url="http://127.0.0.1")  # only this machine is served
     body = {
         "threadId": "web",
         "runId": "r1",
@@ -392,7 +393,8 @@ def test_http_rename_delete_restore(store) -> None:
     now = [100.0]
     llm = StreamingLLM(reply("A vaccine trains memory cells.", STEPS))
     client = TestClient(
-        create_app(Conversation(store, HarnessResponder(llm)), "fake:model", clock=lambda: now[0])
+        create_app(Conversation(store, HarnessResponder(llm)), "fake:model", clock=lambda: now[0]),
+        base_url="http://127.0.0.1",
     )
     collect(Conversation(store, HarnessResponder(llm)), run_input("web"))
     assert client.patch("/api/threads/web", json={"title": "Vaccines"}).status_code == 200

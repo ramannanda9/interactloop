@@ -50,7 +50,7 @@ function Turn({ turn, path, last }: { turn: ThreadState["turns"][number]; path: 
   const folded = loop.isFolded(turn.id) && !turn.pending;
   return (
     <div className={`turn-wrap${folded ? " folded" : ""}`}>
-      <div className="ask">{turn.ask}</div>
+      <div className={`ask${turn.ask.startsWith("!") ? " command" : ""}`}>{turn.ask}</div>
       {!turn.pending && (
         <button
           className="fold"
@@ -272,8 +272,8 @@ function FolderToggle() {
       aria-pressed={loop.filesOn}
       title={
         loop.filesOn
-          ? `May look through ${folder} (read-only; what it reads is sent to the model). Click to turn off for this conversation.`
-          : `Not looking at ${folder} in this conversation. Click to allow it.`
+          ? `May read files in ${folder} (what it reads is sent to the model), and runs commands you type with “!”. Click to turn off for this conversation.`
+          : `Not reading ${folder} or running commands in this conversation. Click to allow it.`
       }
       onClick={loop.toggleFiles}
     >
@@ -295,6 +295,14 @@ function Composer() {
   useEffect(() => {
     if (!loop.busy && loop.canAnswer && matchMedia("(pointer: fine)").matches) ref.current?.focus({ preventScroll: true });
   }, [loop.busy, loop.canAnswer]);
+  // A suggested command lands here to be read (and edited) before Enter runs it.
+  useEffect(() => {
+    if (!loop.prefilled) return;
+    setText(loop.prefilled.text);
+    requestAnimationFrame(() => (autosize(), ref.current?.focus()));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loop.prefilled]);
+  const folder = loop.web.folder && loop.filesOn ? loop.web.folder : null;
   const submit = () => {
     if (!text.trim() || loop.busy) return;
     loop.ask(text);
@@ -314,8 +322,14 @@ function Composer() {
           id="input"
           rows={1}
           value={text}
+          className={text.startsWith("!") ? "command" : undefined}
           disabled={loop.busy || !loop.canAnswer}
-          placeholder={!loop.canAnswer ? "No LLM configured" : loop.state.turns.length ? "Ask a follow-up…" : "Ask anything…"}
+          placeholder={
+            !loop.canAnswer
+              ? "No LLM configured"
+              : (loop.state.turns.length ? "Ask a follow-up…" : "Ask anything…") +
+                (folder ? `   (! command runs it in ${folder})` : "")
+          }
           onChange={(e) => (setText(e.target.value), autosize())}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {

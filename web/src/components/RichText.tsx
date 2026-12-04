@@ -73,7 +73,7 @@ function withCites(text: string, cites: Map<number, Source> | null) {
     const src = cites.get(Number(p));
     if (!src) return `[${p}]`;
     return (
-      <a key={i} className="cite" href={src.url || undefined} target="_blank" rel="noopener noreferrer" title={src.title}>
+      <a key={i} className="cite" href={src.url || undefined} target={src.url.startsWith("#") ? undefined : "_blank"} rel="noopener noreferrer" title={src.title}>
         {p}
       </a>
     );

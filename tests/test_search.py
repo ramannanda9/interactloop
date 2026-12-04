@@ -673,7 +673,11 @@ def test_searches_are_counted_per_source_and_cache_hits_are_free(tmp_path, store
     convo = Conversation(store, responder)
     collect(convo, run_input(thread="a"))
     collect(convo, run_input(thread="b"))  # same search: from the cache
-    usage = TestClient(create_app(convo, "fake:model")).get("/api/usage").json()
+    usage = (
+        TestClient(create_app(convo, "fake:model"), base_url="http://127.0.0.1")
+        .get("/api/usage")
+        .json()
+    )
     assert usage["searches"] == {"linkup": 1} and usage["cached"] == 1
     assert usage["calls"] >= 4  # plan + digest per answer, on the search agent's model
     assert paid.queries == ["q"]

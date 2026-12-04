@@ -41,6 +41,7 @@ from ag_ui.core import (
 )
 
 HISTORY_TURNS = 6
+MAX_OUTPUT_IN_HISTORY = 1500  # of a "!" command's output, for follow-up questions
 UNDO_SECONDS = 60  # a deleted thread can be restored this long, then it is purged
 MAX_TITLE = 80
 MAX_OPENED = 12
@@ -191,6 +192,14 @@ class Conversation:
             answer = None
             web = props.get("web") is not False  # the conversation's web toggle
             files = props.get("files") is not False  # and its folder toggle
+            if payload.get("COMMAND") and not (files and getattr(self.responder, "files", None)):
+                raise RunError(
+                    "“!” runs a command in your project folder. Start interactloop inside"
+                    " the project (or with --root), and turn the folder on."
+                    if files
+                    else "“!” runs a command in your project folder, which is off for this"
+                    " conversation: turn it on with the folder button."
+                )
             async for kind, value in self.responder.respond(payload, web=web, files=files):
                 if kind == "say":
                     yield TextMessageContentEvent(
@@ -198,11 +207,8 @@ class Conversation:
                     )
                 elif kind == "status":  # "Searching the web for …" on the pending slot
                     yield _delta("add", f"{slot}/status", value)
-                elif kind == "approval":  # a command waiting for the person, or answered
-                    if value is not None:
-                        yield _delta("add", f"{slot}/approval", value)
-                    else:
-                        yield _delta("remove", f"{slot}/approval")
+                elif kind == "output":  # what a "!" command printed, shown before the answer
+                    yield _delta("add", f"{slot}/output", value)
                 else:
                     answer = value
             yield TextMessageEndEvent(type=EventType.TEXT_MESSAGE_END, message_id=message_id)
@@ -268,6 +274,15 @@ class Conversation:
         else:
             ask = _clean(_last_user_text(inp), MAX_QUESTION)
             payload = {**context, "QUESTION": ask}
+            if ask.startswith("!"):  # a command to run in the folder, then explain
+                # Exactly as typed: collapsing spaces would change `grep "a  b"`.
+                command = _last_user_text(inp).strip()[1:].strip()[:MAX_QUESTION]
+                if not command:
+                    raise RunError("Type a command after “!”, like ! git log --oneline -5")
+                payload["COMMAND"] = command
+                payload["QUESTION"] = (
+                    f"I ran `{command}` in my project folder. What does the output tell me?"
+                )
 
         slot = f"/turns/{len(state['turns'])}"
         return slot, {"id": _id(), "ask": ask, "say": ""}, payload
@@ -364,6 +379,8 @@ def _summary(answer: dict) -> dict[str, Any]:
         out["showed"] = _outline(answer["view"])
     if answer.get("code"):
         out["code"] = "shown below the text" + (" (a fix)" if answer.get("fixes") else "")
+    if answer.get("output"):  # a "!" command: follow-ups are usually about its output
+        out["output"] = str(answer["output"].get("text") or "")[:MAX_OUTPUT_IN_HISTORY]
     return out
 
 

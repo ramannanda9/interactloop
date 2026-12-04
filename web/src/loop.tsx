@@ -32,6 +32,9 @@ export interface Loop {
   /** Whether this conversation may look through the local folder. */
   filesOn: boolean;
   toggleFiles(): void;
+  /** Put text in the input box (a suggested command), without sending it. */
+  prefill(text: string): void;
+  prefilled: { text: string; n: number } | null;
   error: string | null;
   /** The slot whose line is streaming in, and the text so far. */
   streaming: { path: string; text: string } | null;
@@ -94,6 +97,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
   const [usage, setUsage] = useState<Usage | null>(null);
   const [webOff, setWebOff] = useState<Set<string>>(() => stored("il-web-off"));
   const [filesOff, setFilesOff] = useState<Set<string>>(() => stored("il-files-off"));
+  const [prefilled, setPrefilled] = useState<Loop["prefilled"]>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [drafts, setDrafts] = useState<Map<string, string>>(new Map());
   const [tables, setTables] = useState<Set<string>>(new Set());
@@ -205,6 +209,8 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
     toggleWeb: () => setWebOff((w) => flip(w, threadId, "il-web-off")),
     filesOn: !filesOff.has(threadId),
     toggleFiles: () => setFilesOff((f) => flip(f, threadId, "il-files-off")),
+    prefill: (text) => setPrefilled((p) => ({ text, n: (p?.n ?? 0) + 1 })),
+    prefilled,
     error,
     streaming,
 

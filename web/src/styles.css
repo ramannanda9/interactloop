@@ -280,14 +280,17 @@
   .sources .host.file { font-family: var(--mono, ui-monospace, Menlo, monospace); font-weight: 500;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: initial; }
 
-/* A command the files agent asks to run */
-.asktorun { margin: 10px 0 4px; padding: 12px 14px; border: 1px solid var(--accent); border-radius: 12px;
-  background: var(--accent-bg); }
-.asktorun-head { margin: 0 0 6px; font-weight: 600; font-size: 14px; }
-.asktorun-cmd { margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; background: var(--surface);
-  font: 13px/1.45 ui-monospace, Menlo, monospace; white-space: pre-wrap; word-break: break-all; }
-.asktorun-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
-.asktorun .chipbtn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-.asktorun-instead input { width: 100%; margin-top: 8px; padding: 7px 10px; border-radius: 8px;
-  border: 1px solid var(--line); background: var(--surface); color: inherit; font: inherit; font-size: 13px; }
-.asktorun-error { margin: 6px 0 0; color: var(--danger, #b3261e); font-size: 13px; }
+/* A command typed with "!": its output, and commands an answer suggests */
+.term { margin: 4px 0 12px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+  background: var(--surface); scroll-margin-top: 80px; }
+.term:target { outline: 2px solid var(--accent); }
+.term figcaption { display: flex; gap: 10px; align-items: baseline; padding: 7px 12px;
+  border-bottom: 1px solid var(--line); font-size: 13px; }
+.term figcaption code { font: 600 13px/1.4 ui-monospace, Menlo, monospace; }
+.term .exit { color: var(--danger, #b3261e); font-size: 12px; }
+.term pre { margin: 0; padding: 10px 12px; max-height: 320px; overflow: auto;
+  font: 12.5px/1.5 ui-monospace, Menlo, monospace; white-space: pre; }
+.term .cut { margin: 0; padding: 4px 12px 8px; color: var(--muted); font-size: 12px; }
+.commands { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chipbtn.cmd { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
+.ask.command, #input.command { font-family: ui-monospace, Menlo, monospace; }

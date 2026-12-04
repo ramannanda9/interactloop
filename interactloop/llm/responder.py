@@ -18,8 +18,10 @@ page can say what's happening during the pause):
 All of it is off for a conversation whose web toggle is off.
 
 Started inside a folder, the files agent (same small model) first looks through that folder
-when the question is about it, and the answer cites the excerpts it read as [n]. That is off
-for a conversation whose folder toggle is off.
+when the question is about it, and the answer cites the excerpts it read as [n]. A message
+that starts with "!" is a command the person runs there: its output is shown first, then
+explained, citing it as [1]. The model never runs commands; it can only suggest them
+("commands"), for the person to run. All of that is off when the folder toggle is off.
 """
 
 from __future__ import annotations
@@ -33,9 +35,10 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from interactloop.files import LocalFiles
-from interactloop.llm.files_agent import Approvals, FilesAgent
+from interactloop.llm.files_agent import FilesAgent
 from interactloop.llm.json_call import LLMOutputError, UsageMeter, complete_json, parse_json_text
 from interactloop.llm.prompts import (
+    FOLDER_RULES,
     RESPOND_SYSTEM,
     SEARCH_RULES,
     SOURCES_RULES,
@@ -94,10 +97,7 @@ class HarnessResponder:
         )
         self.search_model = getattr(search_llm, "model", None)
         self.files = files
-        self.approvals = Approvals()  # commands waiting for the person (see files_agent)
-        self.files_agent = (
-            FilesAgent(search_llm or llm, files, self.meter, self.approvals) if files else None
-        )
+        self.files_agent = FilesAgent(search_llm or llm, files, self.meter) if files else None
 
     @property
     def web_search(self) -> bool:
@@ -118,20 +118,39 @@ class HarnessResponder:
     async def respond(
         self, payload: dict[str, Any], web: bool = True, files: bool = True
     ) -> AsyncIterator[tuple[str, Any]]:
-        """Yields ("status", text)*, ("approval", request | None)* and ("say", text_delta)*
-        as they happen, then exactly one ("answer", {say, view?, code?, followups, sources?,
-        searches?}).
+        """Yields ("status", text)*, ("output", ran)? and ("say", text_delta)* as they
+        happen, then exactly one ("answer", {say, view?, code?, followups, commands?, output?,
+        sources?, searches?}).
         `web=False` (the conversation's web toggle is off): nothing is fetched or searched.
-        `files=False` (its folder toggle is off): no local file is read."""
-        builtin = web and self.builtin
-        got = Gathered()
-        if files and self.files_agent is not None:
+        `files=False` (its folder toggle is off): no local file is read, no command run.
+        payload["COMMAND"]: a command the person typed with "!"; it runs first, and the
+        answer explains its output (nothing else is looked up)."""
+        folder = files and self.files is not None
+        command = str(payload.get("COMMAND") or "")
+        builtin = web and self.builtin and not command
+        got, ran = Gathered(), None
+        if command:
+            if not folder:
+                raise ValueError("commands run in the project folder, and it's off here")
+            yield "status", f"Running `{command}`…"
+            ran = await self.files.run(command)  # type: ignore[union-attr]
+            yield "output", ran.as_dict()
+            status = f"\n(exit {ran.exit})" if ran.exit not in (0, None) else ""
+            got.sources.append(
+                {
+                    "url": "",
+                    "title": f"$ {command}"[:160],
+                    "content": (ran.output or "(no output)") + status,
+                    "read": "yes",  # always listed: it's what they asked about
+                }
+            )
+        elif folder and self.files_agent is not None:
             async for kind, value in self.files_agent.run(payload):
                 if kind == "done":
                     got = value
                 else:
                     yield kind, value
-        if web and (self.fetch or self.searcher is not None):
+        if web and not command and (self.fetch or self.searcher is not None):
             async for kind, value in self.agent.run(payload, search=not builtin):
                 if kind == "status":
                     yield "status", value
@@ -142,6 +161,7 @@ class HarnessResponder:
         payload = {**payload, **got.payload()}
         system = RESPOND_SYSTEM + (SEARCH_RULES if builtin else "")
         system += SOURCES_RULES if numbered else ""
+        system += FOLDER_RULES if folder else ""
 
         user = json.dumps(payload, ensure_ascii=False)
         buf, emitted, marker = "", 0, -1
@@ -206,6 +226,10 @@ class HarnessResponder:
             found.pop("sources", None)
         if searches:
             found["searches"] = searches
+        if not folder:  # nowhere to run them
+            answer.pop("commands", None)
+        if ran is not None:
+            found["output"] = ran.as_dict()
         yield "answer", {"say": say, **answer, **found}
 
     async def _stream(self, user: str, system: str, tools: bool) -> AsyncIterator[tuple[str, Any]]:

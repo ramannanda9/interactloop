@@ -77,8 +77,10 @@ export interface Answer {
   fixes?: string;
   /** While pending: what's happening ("Searching the web for …", "Reading example.com…"). */
   status?: string;
-  /** While pending: a command the files agent wants to run, waiting for your answer. */
-  approval?: Approval;
+  /** A command typed with "!" and what it printed; shown above the explanation. */
+  output?: CommandOutput;
+  /** Commands the answer suggests running in the folder; a chip puts one in the input. */
+  commands?: string[];
   /** What was searched, and the sources used; `n` matches the [n] citations in the text. */
   searches?: string[];
   sources?: Source[];
@@ -93,13 +95,12 @@ export interface ThreadState {
 
 export const emptyState = (): ThreadState => ({ turns: [], opened: [] });
 
-export interface Approval {
-  id: string;
-  tool: string;
+export interface CommandOutput {
   cmd: string;
-  /** The command's first word: "allow for this session" covers every command starting with it. */
-  word: string;
-  folder: string;
+  text: string;
+  /** null: stopped after the time limit. */
+  exit: number | null;
+  cut: boolean;
 }
 
 export interface Source {

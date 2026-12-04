@@ -247,169 +247,128 @@ def test_reads_stop_at_the_budget(store, tmp_path) -> None:  # noqa: F811
     assert "enough has been read" in agent.seen(1)
 
 
-# ── commands need the person's approval ───────────────────────────────────────
+# ── "!": commands the person runs in the folder ───────────────────────────────
 
 
-def _run_answering(convo, inp, decide):
-    """Run, answering each approval request with decide(request) -> (decision, text)."""
-    responder = convo.responder
-
-    async def go():
-        events, asked = [], []
-        async for e in convo.run(inp):
-            events.append(e)
-            d = e.model_dump(mode="json", exclude_none=True)
-            if d["type"] == "STATE_DELTA" and d["delta"][0]["path"].endswith("/approval"):
-                req = d["delta"][0].get("value")
-                if req:
-                    asked.append(req)
-                    decision, text = decide(req)
-                    if decision is not None:
-                        assert responder.approvals.answer(req["id"], decision, text)
-        return events, asked
-
-    return asyncio.run(go())
+def _commands(answer, root) -> HarnessResponder:
+    return HarnessResponder(answer, files=LocalFiles(root))
 
 
-@pytest.fixture
-def no_session_allows():
-    from harness import hitl
-
-    saved = set(hitl._session_allowed)
-    hitl._session_allowed.clear()
-    yield
-    hitl._session_allowed.clear()
-    hitl._session_allowed.update(saved)
+def errors(events) -> list[str]:
+    return [e.message for e in events if e.type.value == "RUN_ERROR"]
 
 
-def _shell_agent(cmd: str, *more) -> ReactLLM:
-    return ReactLLM(act("shell", cmd=cmd), *more, finish("done"))
-
-
-@needs_harness
-def test_a_command_runs_only_once_allowed_and_its_output_is_a_source(
-    store,  # noqa: F811
-    tmp_path,
-    no_session_allows,
-) -> None:
+def test_bang_runs_the_command_shows_its_output_then_explains(store, tmp_path) -> None:  # noqa: F811
     root = _project(tmp_path)
-    agent = _shell_agent("echo hello from $PWD")
-    answer = StreamingLLM(reply("It printed hello [1].", {"followups": []}))
-    convo = Conversation(store, _responder(answer, agent, root))
-    events, asked = _run_answering(convo, run_input(message="Run echo"), lambda r: ("once", ""))
+    answer = StreamingLLM(reply("It printed a greeting [1].", {"followups": []}))
+    convo = Conversation(store, _commands(answer, root))
+    events = collect(convo, run_input(message="! echo 'hello  there' from $PWD"))
 
-    assert asked == [
-        {
-            "id": asked[0]["id"],
-            "tool": "shell",
-            "cmd": "echo hello from $PWD",
-            "word": "echo",
-            "folder": root.name,
-        }
-    ]
-    paths = [(d["op"], d["path"]) for d in deltas(events)]
-    assert ("remove", "/turns/0/approval") in paths  # the card goes once answered
+    ops = deltas(events)
+    status = next(d for d in ops if d["path"].endswith("/status"))
+    assert status["value"] == "Running `echo 'hello  there' from $PWD`…"  # spaces kept
+    output = next(d for d in ops if d["path"].endswith("/output"))
+    expected = {
+        "cmd": "echo 'hello  there' from $PWD",
+        "text": f"hello  there from {root.resolve()}",  # ran in the folder
+        "exit": 0,
+        "cut": False,
+    }
+    assert output["value"] == expected
+    first_text = next(i for i, e in enumerate(events) if e.type.value == "TEXT_MESSAGE_CONTENT")
+    assert events.index(next(e for e in events if "output" in str(e))) < first_text
+
     sent = json.loads(answer.calls[0]["messages"][0]["content"])
-    assert sent["SOURCES"][0]["title"] == "$ echo hello from $PWD"
-    assert sent["SOURCES"][0]["content"] == f"hello from {root.resolve()}"  # ran in the folder
-    assert deltas(events)[-1]["value"]["sources"] == [
-        {"n": 1, "url": "", "title": "$ echo hello from $PWD"}
+    assert sent["COMMAND"] == "echo 'hello  there' from $PWD"
+    assert sent["QUESTION"].startswith("I ran `echo")
+    assert sent["SOURCES"] == [
+        {"n": 1, "title": "$ echo 'hello  there' from $PWD", "content": expected["text"]}
     ]
+    assert "COMMAND, when present" in answer.calls[0]["system"]
+    turn = store.get("t1")["turns"][0]
+    assert turn["output"] == expected  # kept: it's still there after a reload
+    assert turn["sources"] == [{"n": 1, "url": "", "title": "$ echo 'hello  there' from $PWD"}]
 
 
-@needs_harness
-def test_a_refused_command_never_runs(store, tmp_path, no_session_allows) -> None:  # noqa: F811
-    root = _project(tmp_path)
-    agent = _shell_agent("touch made.txt")
-    answer = StreamingLLM(reply("Not run.", {"followups": []}))
-    convo = Conversation(store, _responder(answer, agent, root))
-    _run_answering(convo, run_input(message="Make a file"), lambda r: ("no", ""))
-    assert not (root / "made.txt").exists()
-    assert "rejected by human" in agent.seen(1).lower()
-
-
-@needs_harness
-def test_do_this_instead_steers_the_agent(store, tmp_path, no_session_allows) -> None:  # noqa: F811
-    root = _project(tmp_path)
-    agent = _shell_agent("touch made.txt")
-    answer = StreamingLLM(reply("Ok.", {"followups": []}))
-    convo = Conversation(store, _responder(answer, agent, root))
-    _run_answering(convo, run_input(message="x"), lambda r: ("instead", "just read the README"))
-    assert not (root / "made.txt").exists()
-    assert "just read the README" in agent.seen(1)
-
-
-@needs_harness
-def test_allowing_a_command_word_for_the_session(store, tmp_path, no_session_allows) -> None:  # noqa: F811
-    root = _project(tmp_path)
-    agent = ReactLLM(
-        act("shell", cmd="echo one"),
-        act("shell", cmd="echo two"),
-        act("shell", cmd="ls"),
-        finish("done"),
+def test_a_failing_command_says_how_it_failed(store, tmp_path) -> None:  # noqa: F811
+    answer = StreamingLLM(reply("No such file.", {"followups": []}))
+    collect(
+        Conversation(store, _commands(answer, _project(tmp_path))),
+        run_input(message="! ls no-such-dir"),
     )
-    answer = StreamingLLM(reply("Ok.", {"followups": []}))
-    convo = Conversation(store, _responder(answer, agent, root))
-    _, asked = _run_answering(
-        convo, run_input(message="x"), lambda r: ("session" if r["word"] == "echo" else "no", "")
-    )
-    assert [r["cmd"] for r in asked] == ["echo one", "ls"]  # "echo two" didn't ask again
+    out = store.get("t1")["turns"][0]["output"]
+    assert out["exit"] != 0 and "no-such-dir" in out["text"]
+    sent = json.loads(answer.calls[0]["messages"][0]["content"])
+    assert sent["SOURCES"][0]["content"].endswith(f"(exit {out['exit']})")
 
 
-@needs_harness
-def test_a_compound_command_is_never_offered_for_the_session(
-    store,  # noqa: F811
-    tmp_path,
-    no_session_allows,
-) -> None:
+def test_a_slow_command_is_stopped(tmp_path) -> None:
+    import time
+
+    files = LocalFiles(_project(tmp_path))
+    t0 = time.monotonic()
+    ran = asyncio.run(files.run("sleep 5; echo late", timeout=0.3))
+    assert ran.exit is None and "stopped" in ran.output
+    assert time.monotonic() - t0 < 2
+
+
+def test_stop_stops_the_command_too(store, tmp_path) -> None:  # noqa: F811
     root = _project(tmp_path)
-    agent = ReactLLM(
-        act("shell", cmd="git log; touch made.txt"),
-        act("shell", cmd="git status && touch made.txt"),
-        finish("done"),
-    )
-    convo = Conversation(store, _responder(StreamingLLM(reply("Ok.", {})), agent, root))
-    _, asked = _run_answering(convo, run_input(message="x"), lambda r: ("session", ""))
-    assert [r["word"] for r in asked] == ["", ""]  # the page offers no session allow
-    # Even "allowed for the session", the first compound command covered only itself:
-    assert [r["cmd"] for r in asked] == ["git log; touch made.txt", "git status && touch made.txt"]
-
-
-@needs_harness
-def test_stop_while_waiting_for_approval_runs_nothing(store, tmp_path, no_session_allows) -> None:  # noqa: F811
-    root = _project(tmp_path)
-    agent = _shell_agent("touch made.txt")
-    responder = _responder(StreamingLLM(), agent, root)
-    convo = Conversation(store, responder)
+    convo = Conversation(store, _commands(StreamingLLM(), root))
 
     async def go():
-        stream = convo.run(run_input(message="x"))
+        stream = convo.run(run_input(message="! sleep 1 && touch made.txt"))
         async for e in stream:
-            d = e.model_dump(mode="json", exclude_none=True)
-            if d["type"] == "STATE_DELTA" and d["delta"][0]["path"].endswith("/approval"):
+            if "Running" in str(e):
                 break  # the page closed the stream: Stop
         await stream.aclose()
-        await asyncio.sleep(0.05)
-        return list(responder.approvals._waiting)
+        await asyncio.sleep(1.5)
 
-    assert asyncio.run(go()) == []  # nothing left waiting
+    asyncio.run(go())
     assert not (root / "made.txt").exists()
 
 
+def test_bang_needs_the_folder(store, tmp_path) -> None:  # noqa: F811
+    no_folder = Conversation(store, HarnessResponder(StreamingLLM()))
+    assert "Start interactloop inside" in errors(collect(no_folder, run_input(message="! ls")))[0]
+    convo = Conversation(store, _commands(StreamingLLM(), _project(tmp_path)))
+    off = errors(collect(convo, run_input(thread="t2", message="! ls", files=False)))
+    assert "off for this conversation" in off[0]
+    empty = errors(collect(convo, run_input(thread="t3", message="!   ")))
+    assert "Type a command" in empty[0]
+
+
+def test_follow_ups_see_the_output(store, tmp_path) -> None:  # noqa: F811
+    answer = StreamingLLM(
+        reply("Two lines.", {"followups": []}), reply("The second.", {"followups": []})
+    )
+    convo = Conversation(store, _commands(answer, _project(tmp_path)))
+    collect(convo, run_input(message="! printf 'a\\nb'"))
+    collect(convo, run_input(message="Which line is last?", files=False))  # no files agent
+    sent = json.loads(answer.calls[1]["messages"][0]["content"])
+    assert sent["CONVERSATION"][-1]["output"] == "a\nb"
+
+
+SUGGEST = {"followups": [], "commands": ["! git log -3", "$ git blame x.py", "rm\n-rf"]}
+
+
 @needs_harness
-def test_an_unknown_or_answered_approval_is_refused(tmp_path) -> None:
-    from interactloop.llm.files_agent import Approvals
+def test_suggested_commands_are_kept_with_a_folder(store, tmp_path) -> None:  # noqa: F811
+    answer = StreamingLLM(reply("History would help.", SUGGEST))
+    agent = ReactLLM(finish("not needed"))
+    collect(
+        Conversation(store, _responder(answer, agent, _project(tmp_path))),
+        run_input(message="Why is it like this?"),
+    )
+    # One line each, without a "!" or "$" in front: the chip adds "! " itself.
+    assert store.get("t1")["turns"][0]["commands"] == ["git log -3", "git blame x.py"]
 
-    approvals = Approvals()
-    assert approvals.answer("nope", "once") is False
 
-    async def go():
-        fut = approvals.open("a1")
-        assert approvals.answer("a1", "once") is True
-        assert approvals.answer("a1", "once") is False  # only once
-        return (await fut).approved
-
-    assert asyncio.run(go()) is True
+def test_no_suggested_commands_without_a_folder(store) -> None:  # noqa: F811
+    answer = StreamingLLM(reply("History would help.", SUGGEST))
+    collect(Conversation(store, HarnessResponder(answer)), run_input(message="Why?"))
+    assert "commands" not in store.get("t1")["turns"][0]  # nowhere to run them
+    assert "COMMAND, when present" not in answer.calls[0]["system"]
 
 
 def test_gathered_then_shifts_the_second_ones_numbers() -> None:
@@ -487,3 +446,27 @@ async def _info(app, httpx):
         transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
     ) as c:
         return (await c.get("/api/info")).json()
+
+
+def test_only_this_machine_and_never_another_sites_page(store) -> None:  # noqa: F811
+    """Commands typed with "!" run on this machine, so a page elsewhere must not be able to
+    send one: not by pointing its own domain at 127.0.0.1 (Host), nor by posting from
+    another site (Origin)."""
+    httpx = pytest.importorskip("httpx")
+    from interactloop.app.server import create_app
+
+    app = create_app(Conversation(store, HarnessResponder(StreamingLLM())))
+
+    async def call(method: str, host: str, **headers):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url=f"http://{host}") as c:
+            body = {"title": "x"} if method == "PATCH" else None
+            return (
+                await c.request(method, "/api/threads/t1", json=body, headers=headers)
+            ).status_code
+
+    assert asyncio.run(call("GET", "127.0.0.1:8765")) == 200
+    assert asyncio.run(call("GET", "localhost:8765")) == 200
+    assert asyncio.run(call("GET", "evil.example:8765")) == 403  # DNS rebinding
+    assert asyncio.run(call("PATCH", "127.0.0.1:8765", origin="http://evil.example")) == 403
+    assert asyncio.run(call("PATCH", "127.0.0.1:8765", origin="http://127.0.0.1:8765")) == 404

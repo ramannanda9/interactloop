@@ -104,28 +104,33 @@ cd ~/dev/myproject && interactloop serve     # or: interactloop serve --root ~/d
 ```
 
 Ask "how does auth work here?" or "explore this" and the files agent looks through the folder
-before the answer: an agent-harness ReAct agent on the same small model as search, with four
-tools. `grep`, `glob` and `read` run on their own; the answer cites the lines they read
+before the answer: an agent-harness ReAct agent on the same small model as search, with three
+read-only tools (`grep`, `glob`, `read`). The answer cites the lines it read
 (`src/auth.py:10-60`), and a citation opens the file at those lines. Questions that aren't
 about the folder ("what's a mutex?") don't read anything.
 
-`shell` (git history, or a command you asked for) never runs without you: the page shows the
-exact command and waits. **Run once**, **Allow "git" this session** (every command starting
-with that word, until the server restarts), **Don't run**, or type what to do instead. This
-is agent-harness's approval gate (HITL) answered from the page instead of a terminal, so
-"always allow" rules you saved in other agent-harness apps
-(`~/.agent-harness/policies/tool_policy.json`) apply here too. A chained, piped or
-redirected command (`;`, `&`, `|`, `` ` ``, `$(`, `<`, `>`) is never covered by a word rule:
-it always asks.
+**Commands are yours to run.** Start a message with `!` and it runs in the folder:
 
-- `grep`, `glob` and `read` are read-only and stay inside the folder: `..` and symlinks out
-  are refused. Commands run in the folder after you approve them, stop after 30s, and stop
-  with the answer when you press Stop.
+```
+! git log --oneline -10
+! pytest tests/test_auth.py -x
+```
+
+The output shows as a terminal block, then the answer explains it (citing it as [1], which
+jumps to the block). Follow-up questions can refer to it. The agent never runs commands
+itself: when one would help, the answer suggests it as a chip, and clicking it only puts
+`! command` in the input box for you to read, edit, and send. So nothing in your files can
+get a command run, and nothing runs that you didn't type or send.
+
+- `grep`, `glob` and `read` stay inside the folder: `..` and symlinks out are refused.
+  Commands run in the folder, without input, stop after 30s, and stop when you press Stop.
 - Skips what git ignores (or the usual build and dependency folders outside git), `.env`
   files, keys and certificates, credential files, `*.local.*`, binaries and files over 512 KB.
-- Never your home folder or `/` by default: started there, it reads no files unless you name
-  a folder with `--root`. `--no-files` turns it off; the folder button by the composer turns
-  it off for one conversation.
+- Never your home folder or `/` by default: started there, it reads no files (and runs no
+  commands) unless you name a folder with `--root`. `--no-files` turns both off; the folder
+  button by the composer turns them off for one conversation.
+- The server only answers requests addressed to this machine (127.0.0.1 / localhost), and
+  refuses changes posted from another site's page, so a web page can't run commands here.
 - What it reads is sent to your model provider with the question, like everything else in
   the conversation.
 

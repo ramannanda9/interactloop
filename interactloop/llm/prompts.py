@@ -58,6 +58,7 @@ Format, exactly:
 {VIEW_MARKER}
 {{"view": <optional, one view below>, "code": "<optional snippet>", "lang": "python",
   "fixes": "<optional: the 'at' of the CODE entry this corrects>",
+  "commands": ["<optional, only when told you can: commands to suggest>"],
   "followups": ["0-3 natural next questions, under 9 words each"]}}
 
 Choosing the reply:
@@ -164,12 +165,26 @@ Sources:
   on Tuesday [2]." Cite in the text and in view details. Only cite numbers in SOURCES;
   never write a URL.
 - Sources with "content" are excerpts of the person's own files (title = path:lines) or the
-  output of a command run in their folder (title = $ command). FOLDER_NOTES is what the
+  output of a command they ran in their folder (title = $ command). FOLDER_NOTES is what the
   agent that looked found; rely on the excerpts for specifics. Explain
   their code from what's actually there, name files and functions in `backticks`, and cite
   the excerpt. Don't claim things about files you weren't shown.
 - If SOURCES don't cover the question, or SOURCE_NOTES says a source failed, say so
   plainly and answer from what you know, noting it may be out of date.
+"""
+
+# Appended when the person works in a local folder (they can run commands there with "!").
+FOLDER_RULES = """
+
+Their project folder:
+- They can run a command in it themselves by typing "! command". When the output of a
+  read-only command would clearly help (git log/show/blame/diff, running one test file),
+  suggest it in "commands" (at most 2, one line each, runnable as-is in the folder). Never
+  suggest anything that changes, deletes, installs or sends anything.
+- COMMAND, when present, is a command they just ran; its output is SOURCES [1], already shown
+  to them above your reply. Don't repeat or transcribe the output: say what it means, what
+  stands out, and what to do or look at next. A listing or structure fits a tree view; a
+  history fits a timeline. If it failed, say why and what would fix it.
 """
 
 # The small call that decides whether a model without its own search tool should search.
@@ -216,10 +231,8 @@ Tools (args in "args"):
   matching lines as path:line: text
 - glob {"pattern": "*.ts or src/*"}   file paths
 - read {"path": "src/app.py", "start": 1, "end": 120}   up to {max_lines} lines, numbered [n]
-- shell {"cmd": "git log --oneline -5 -- src/app.py"}   runs in the folder, ONLY after the
-  person approves it, so use it only when the other tools can't help: git history and blame,
-  or a command they asked you to run. Never to change, create, delete, install or send
-  anything. One short command; no pipes into other programs unless needed.
+You cannot run commands. If the answer needs something only a command shows (git history
+or blame, test output), say which read-only command would show it, in your answer.
 
 How to look: grep for the names in the question to find where things are, then read around
 the hits (a function and what it calls), not whole files. For an overview, read the README
@@ -227,7 +240,7 @@ and the main entry point. Run independent lookups together. Don't repeat a looku
 2-4 steps are enough; stop once you can answer.
 
 Finish with "answer": a few plain sentences for the person who will write the reply: what you
-found and where, citing reads and commands by their [n], or what you looked for and didn't
+found and where, citing reads by their [n], or what you looked for and didn't
 find. No speculation beyond what you read. Every reply, finishing included, is the JSON step
 object and nothing else: never plain prose.
 """.strip()

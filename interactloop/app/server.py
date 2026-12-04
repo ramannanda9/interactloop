@@ -9,11 +9,12 @@ import contextlib
 import html
 import time
 from importlib import resources
+from urllib.parse import urlparse
 
 from ag_ui.core import RunAgentInput
 from ag_ui.encoder import EventEncoder
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -27,11 +28,6 @@ class Rename(BaseModel):
     title: str
 
 
-class Approve(BaseModel):
-    decision: str  # once | session | no | instead
-    text: str = ""
-
-
 def create_app(convo: Conversation, llm_label: str | None = None, clock=time.time) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -41,6 +37,22 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
             await searcher.close()
 
     app = FastAPI(title="interactloop", docs_url=None, redoc_url=None, lifespan=lifespan)
+
+    @app.middleware("http")
+    async def only_this_machine(request: Request, call_next):
+        """Everything here (your conversations, your files, and commands typed with "!")
+        is for pages served by this server, on this machine. A page elsewhere can still make
+        the browser send a request to 127.0.0.1, so: the Host must name this machine (a
+        page that points its own domain at 127.0.0.1, DNS rebinding, is refused), and a
+        request that changes anything must not come from another site's page (Origin)."""
+        if request.url.hostname not in LOCAL_HOSTS:
+            return PlainTextResponse("only from this machine", status_code=403)
+        origin = request.headers.get("origin")
+        changes = request.method not in ("GET", "HEAD")
+        if changes and origin is not None and urlparse(origin).hostname not in LOCAL_HOSTS:
+            return PlainTextResponse("not from another site", status_code=403)
+        return await call_next(request)
+
     # One person, one SQLite file: one run at a time. Routes are async so every store
     # access happens on the event loop thread.
     lock = asyncio.Lock()
@@ -67,27 +79,13 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
         meter = getattr(convo.responder, "meter", None)
         return meter.snapshot() if meter is not None else {}
 
-    @app.post("/api/approvals/{approval_id}")
-    async def approve(request: Request, approval_id: str, body: Approve) -> dict:
-        """The person's answer to a command the files agent asked to run. No lock: the run
-        that asked is holding it, waiting for exactly this."""
-        approvals = getattr(convo.responder, "approvals", None)
-        if request.url.hostname not in LOCAL_HOSTS:
-            raise HTTPException(403, "only from this machine")
-        if approvals is None or not approvals.answer(approval_id, body.decision, body.text):
-            raise HTTPException(404, "nothing is waiting for that (answered, stopped or timed out)")
-        return {"ok": True}
-
     @app.get("/api/file", response_class=HTMLResponse)
-    async def file(request: Request, path: str) -> str:
+    async def file(path: str) -> str:
         """A file the answer cited, with line numbers (#L12 jumps to line 12). Only files
-        the files agent could read, and only to this machine: a page elsewhere that points
-        its own hostname at 127.0.0.1 (DNS rebinding) is refused by name."""
+        the files agent could read."""
         files = getattr(convo.responder, "files", None)
         if files is None:
             raise HTTPException(404, "no folder is open")
-        if request.url.hostname not in LOCAL_HOSTS:
-            raise HTTPException(403, "only from this machine")
         try:
             rel, lines = files.whole(path)
         except FileError as exc:
