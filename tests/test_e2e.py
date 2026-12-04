@@ -1,0 +1,595 @@
+"""The real page in headless Chrome against a scripted LLM: every interaction, end to end.
+
+Skipped unless Playwright and Chrome are available (pip install playwright).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import socket
+import threading
+import time
+
+import pytest
+
+sync_api = pytest.importorskip("playwright.sync_api")
+
+import uvicorn
+
+from interactloop.app.server import create_app
+from interactloop.conversation import Conversation, ThreadStore
+from interactloop.llm import HarnessResponder
+from interactloop.llm.prompts import VIEW_MARKER
+
+STEPS = {
+    "type": "steps",
+    "title": "How a vaccine works",
+    "items": [
+        {
+            "label": "Antigen shown",
+            "detail": "A harmless piece is shown.",
+            "code": "x = 1\nprint(x)",
+            "lang": "python",
+        },
+        {"label": "Memory forms", "detail": "B and T cells remember it."},
+    ],
+}
+CHART = {
+    "type": "chart",
+    "kind": "line",
+    "x_label": "Year",
+    "y_label": "°C",
+    "series": [{"name": "Anomaly", "points": [[1900, -0.1], [1950, 0.0], [2000, 0.4]]}],
+    "notes": [{"x": 2000, "label": "Recent", "detail": "Warmest years."}],
+}
+WHATIF = {
+    "type": "whatif",
+    "params": [{"name": "rate", "label": "Rate", "min": 0, "max": 10, "value": 5, "unit": "%"}],
+    "formula": "100 * (1 + rate/100)",
+    "output": {"label": "Balance", "unit": "$"},
+}
+HANDSHAKE = {
+    "type": "diagram",
+    "kind": "sequence",
+    "title": "TCP handshake",
+    "nodes": [
+        {"id": "client", "label": "Client", "detail": "Opens."},
+        {"id": "server", "label": "Server", "detail": "Listens."},
+    ],
+    "edges": [
+        {"from": "client", "to": "server", "label": "SYN", "detail": "Here is my number x."},
+        {"from": "server", "to": "client", "label": "SYN-ACK", "detail": "Got x; mine is y."},
+        {"from": "client", "to": "server", "label": "ACK", "detail": "Got y."},
+    ],
+}
+FLOW = {
+    "type": "diagram",
+    "kind": "flow",
+    "nodes": [
+        {"id": "start", "label": "Request", "detail": "Comes in."},
+        {"id": "end", "label": 'Cache "hot" [L1]', "detail": "Checked first: \\(O(1)\\)."},
+    ],
+    "edges": [{"from": "start", "to": "end", "label": "look up"}],
+}
+CARDS = {"type": "cards", "items": [{"label": "B cells", "detail": "Make antibodies."}]}
+
+
+class FakeLLM:
+    """Answers by what the payload asks for; streams slowly enough to see the caret.
+    Reports server-tool events like agent-harness >= 0.15, and searches for "news"."""
+
+    SERVER_TOOL_EVENTS = True
+
+    def __init__(self) -> None:
+        self.payloads: list[dict] = []
+
+    async def stream_complete(self, system, messages, **kwargs):
+        payload = json.loads(messages[0]["content"])
+        self.payloads.append(payload)
+        q = str(payload.get("QUESTION", "")).lower()
+        emit = kwargs.get("on_event")
+        if "news" in q and emit:
+            emit({"type": "tool_use", "name": "web_search", "input": {"query": "india news today"}})
+            await asyncio.sleep(0.6)  # the search runs: the page says what it's looking up
+            emit({"type": "citation", "url": "https://www.example.com/a", "title": "Bill passes"})
+            emit({"type": "citation", "url": "https://news.example.org/b", "title": "Vote count"})
+            text = f"The bill passed both houses.\n{VIEW_MARKER}\n{{}}"
+            for i in range(0, len(text), 12):
+                await asyncio.sleep(0.005)
+                yield text[i : i + 12]
+            return
+        if "SOURCES" in payload:  # a page the person linked was read
+            text = f"The bank held rates at 5% [1], and nothing else [7].\n{VIEW_MARKER}\n{{}}"
+            for i in range(0, len(text), 12):
+                await asyncio.sleep(0.005)
+                yield text[i : i + 12]
+            return
+        if "deeper" in payload:
+            asked = payload["DEEPER"].get("question")
+            say = f"About {payload['DEEPER']['item']}: " + (asked or "one level deeper") + "."
+            view, follow = CARDS, ["Nested follow-up?"]
+        elif "using x" in q:  # a correction: text only, plus a fix to the earlier code
+            fix = {"code": "x = 1\nx += 1\nprint(x)", "lang": "python"}
+            fix["fixes"] = "/turns/0/view/items/0"
+            text = f"Right, x never changed.\n\nNow it does.\n{VIEW_MARKER}\n{json.dumps(fix)}"
+            for i in range(0, len(text), 12):
+                await asyncio.sleep(0.005)
+                yield text[i : i + 12]
+            return
+        elif "handshake" in q:
+            say = "Three messages: scores scale as \\(\\sqrt{d_k}\\), so divide.\n\n\\[ x^2 \\]"
+            view, follow = HANDSHAKE, []
+        elif "cache" in q:
+            say, view, follow = "Requests hit the cache first.", FLOW, []
+        elif "temperature" in q:
+            say, view, follow = "It warmed about a degree.", CHART, []
+        elif "invest" in q:
+            say, view, follow = "Drag the rate.", WHATIF, []
+        else:
+            say, view, follow = "A vaccine trains memory cells.", STEPS, ["Top follow-up?"]
+        text = f"{say}\n{VIEW_MARKER}\n{json.dumps({'view': view, 'followups': follow})}"
+        pause = 0.05 if "slowly" in q else 0.005  # slow enough that Stop lands mid-answer anywhere
+        for i in range(0, len(text), 12):
+            await asyncio.sleep(pause)
+            yield text[i : i + 12]
+
+
+class FakeFetch:
+    """Stands in for HTTP: one readable page, slowly enough to see "Reading …"."""
+
+    async def execute(self, url, timeout_seconds=None):
+        await asyncio.sleep(0.4)
+        body = "<html><head><title>Rates held</title></head><body><p>Held at 5%.</p></body></html>"
+        return {"status": 200, "content_type": "text/html", "body": body, "url": url}
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    store = ThreadStore(tmp_path_factory.mktemp("e2e") / "e2e.db")
+    llm = FakeLLM()
+    responder = HarnessResponder(llm, fetcher=FakeFetch())
+    yield from _serve(Conversation(store, responder), llm)
+    store.close()
+
+
+def _serve(convo, llm):
+    app = create_app(convo, "fake:model")
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    for _ in range(100):
+        if srv.started:
+            break
+        time.sleep(0.05)
+    yield f"http://127.0.0.1:{port}/", llm
+    srv.should_exit = True
+    t.join(5)
+
+
+@pytest.fixture
+def page(server):
+    yield from _browse(server[0])
+
+
+def _browse(url):
+    with sync_api.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch(channel="chrome", headless=True)
+        except Exception as exc:  # noqa: BLE001
+            pytest.skip(f"Chrome not available: {exc}")
+        pg = browser.new_page(viewport={"width": 1100, "height": 1000})
+        errors: list[str] = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.on("console", lambda m: m.type == "error" and errors.append(m.text))
+        pg.goto(url)
+        pg.evaluate("localStorage.clear()")
+        pg.reload()
+        yield pg
+        browser.close()
+        assert errors == []
+
+
+def done(page) -> None:
+    page.wait_for_function(
+        "() => !document.querySelector('.caret') && !document.getElementById('input').disabled",
+        timeout=15000,
+    )
+
+
+def ask(page, text: str) -> None:
+    turns = page.locator(".turn-wrap").count()
+    page.fill("#input", text)
+    page.keyboard.press("Enter")
+    # The new turn, not the caret: a fast answer can stream and finish before the caret
+    # is ever seen.
+    page.wait_for_function(f"() => document.querySelectorAll('.turn-wrap').length > {turns}")
+    done(page)
+
+
+def item(page, path: str):
+    return page.locator(f'.item[data-path="{path}"]')
+
+
+def test_full_interaction_loop(page, server) -> None:
+    _, llm = server
+    page.wait_for_selector(".hello")
+    ask(page, "How do vaccines work?")
+    assert page.locator(".say").first.inner_text() == "A vaccine trains memory cells."
+    assert page.locator(".view-title").first.inner_text().lower() == "how a vaccine works"
+
+    # Open an item: detail + code; collapse; reopen.
+    first = item(page, "/turns/0/view/items/0")
+    first.locator("> .head").click()
+    assert "harmless piece" in first.inner_text()
+    assert first.locator(".code pre").inner_text() == "x = 1\nprint(x)"
+    first.locator("> .head").click()
+    assert first.get_attribute("class") == "item"
+    first.locator("> .head").click()
+
+    # Go deeper with an empty box, then a typed question; both nest under the item.
+    first.locator("> .body > .itemask button").click()
+    page.wait_for_selector(".caret")
+    done(page)
+    box = first.locator("> .body > .itemask input")
+    box.fill("Why this one?")
+    box.press("Enter")
+    page.wait_for_selector(".caret")
+    done(page)
+    more = first.locator("> .body > .more > .more-entry")
+    assert more.count() == 2
+    assert more.nth(1).locator("> .ask").inner_text() == "Why this one?"
+    assert llm.payloads[-1]["DEEPER"]["question"] == "Why this one?"
+    assert llm.payloads[-1]["OPENED"] == ["Antigen shown"]
+
+    # The nested follow-up chip asks about the same item, not a new turn.
+    more.nth(1).locator(".followups .chipbtn").click()
+    page.wait_for_selector(".caret")
+    done(page)
+    assert more.count() == 3 and page.locator(".turn-wrap").count() == 1
+
+    # Collapse still works after answers exist, and shows the "asked" dot.
+    first.locator("> .head").click()
+    assert first.locator("> .head .dot").count() == 1
+
+    # Select words → explain → a new turn about them.
+    page.evaluate(
+        """() => { const p = document.querySelector('.say'); const t = p.firstChild;
+        const r = document.createRange(); r.setStart(t, 2); r.setEnd(t, 9);
+        getSelection().removeAllRanges(); getSelection().addRange(r); }"""
+    )
+    page.click("#explain")
+    page.wait_for_selector(".caret")
+    done(page)
+    assert page.locator(".turn-wrap").nth(1).locator("> .ask").inner_text() == (
+        "What does “vaccine” mean here?"
+    )
+
+    # Chart (with a tappable note) and what-if sliders.
+    ask(page, "How has temperature changed?")
+    page.locator(".note").first.click()
+    assert item(page, "/turns/2/view/notes/0").get_attribute("class") == "item open"
+    page.locator(".linkbtn").last.click()
+    assert page.locator("table.data td").first.inner_text() == "1900"
+    ask(page, "What if I invest more?")
+    assert page.locator(".out .big").last.inner_text() == "$105"
+    slider = page.locator("input[type=range]").last
+    slider.fill("10")
+    assert page.locator(".out .big").last.inner_text() == "$110"
+
+    # A correction is just text (paragraphs kept) and the fixed code, changed line marked.
+    ask(page, "It isn't using x?")
+    fix = page.locator(".turn-wrap").last
+    assert fix.locator(".view").count() == 0
+    assert fix.locator(".say .para").all_inner_texts() == [
+        "Right, x never changed.",
+        "Now it does.",
+    ]
+    assert fix.locator(".fixnote").inner_text() == "Fixed “Antigen shown” · 1 line changed"
+    assert fix.locator(".line.changed").all_inner_texts() == ["x += 1\n"]
+
+    # Reload: the thread comes back, explored items open.
+    page.reload()
+    page.wait_for_selector(".turn-wrap")
+    assert page.locator(".turn-wrap").count() == 5
+    assert item(page, "/turns/0/view/items/0").get_attribute("class") == "item open"
+
+
+def test_stop_drops_the_half_written_answer(page) -> None:
+    page.fill("#input", "Slowly: how do vaccines work?")
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".caret")
+    page.click(".send.stop")
+    page.wait_for_function("() => !document.querySelector('.caret')", timeout=5000)
+    page.wait_for_function("() => !document.getElementById('input').disabled", timeout=5000)
+    assert page.locator(".turn-wrap").count() == 0
+    page.wait_for_timeout(2500)  # past when the answer would have finished: nothing saved
+    page.reload()
+    page.wait_for_selector(".hello")
+    assert page.locator(".turn-wrap").count() == 0
+
+
+def test_conversations_sidebar_fold_rename_delete_undo(page) -> None:
+    page.click(".sidebar .newbtn")
+    page.wait_for_selector(".hello")
+    ask(page, "How do vaccines work?")
+    side = page.locator(".sidebar li.on")
+    page.wait_for_function(
+        "() => document.querySelector('.sidebar li.on .open')?.textContent === 'How do vaccines work?'"
+    )
+
+    # Fold an answer down to one line, then back.
+    turn = page.locator(".turn-wrap").first
+    turn.hover()
+    turn.locator("> .fold").click()
+    assert turn.locator(".view").count() == 0
+    assert turn.locator("> .folded-say").inner_text() == "A vaccine trains memory cells."
+    turn.locator("> .folded-say").click()
+    assert turn.locator(".view").count() == 1
+
+    # Rename: Escape cancels, Enter saves, and the name survives a reload and a new turn.
+    side.locator("button[title=Rename]").click()
+    page.keyboard.type("Nope")
+    page.keyboard.press("Escape")
+    assert side.locator(".open").inner_text() == "How do vaccines work?"
+    side.locator("button[title=Rename]").click()
+    page.keyboard.type("Vaccines")
+    page.keyboard.press("Enter")
+    page.wait_for_function(
+        "() => document.querySelector('.sidebar li.on .open')?.textContent === 'Vaccines'"
+    )
+    ask(page, "What if I invest more?")
+    page.reload()
+    page.wait_for_selector(".turn-wrap")
+    assert page.locator(".sidebar li.on .open").inner_text() == "Vaccines"
+
+    # Delete the open conversation: it goes, a fresh one opens; Undo brings it back.
+    count = page.locator(".sidebar li").count()
+    page.locator(".sidebar li.on button[title=Delete]").click()
+    page.wait_for_selector(".toast")
+    assert "Vaccines" in page.locator(".toast").inner_text()
+    page.wait_for_selector(".hello")
+    assert page.locator(".sidebar li").count() == count - 1
+    page.click(".toast button")
+    page.wait_for_selector(".turn-wrap")
+    assert page.locator(".turn-wrap").count() == 2
+    assert page.locator(".sidebar li.on .open").inner_text() == "Vaccines"
+    assert page.locator(".toast").count() == 0
+
+
+def test_diagrams_are_tappable_and_math_renders(page) -> None:
+    page.click(".sidebar .newbtn")
+    ask(page, "How does the TCP handshake work?")
+    page.wait_for_selector(".diagram .drawing svg")
+    # Math: inline and display, as native MathML (no $ involved).
+    assert page.locator(".say .math math").count() == 2
+    assert page.locator(".say .math.display").count() == 1
+
+    # Tapping a message in the drawing opens that message's item, and marks it.
+    page.locator(".diagram .messageText").nth(1).click()
+    edge = item(page, "/turns/0/view/edges/1")
+    assert edge.get_attribute("class") == "item open"
+    assert "mine is y" in edge.inner_text()
+    assert page.locator(".diagram .messageText.picked").count() == 1
+    edge.locator("> .head").click()  # and closes again
+    assert page.locator(".diagram .messageText.picked").count() == 0
+
+    # Ask about a message: it nests under that message, like any item.
+    page.locator(".diagram .messageText").first.click()
+    box = item(page, "/turns/0/view/edges/0").locator("> .body > .itemask input")
+    box.fill("Why random?")
+    box.press("Enter")
+    page.wait_for_selector(".caret")
+    done(page)
+    assert item(page, "/turns/0/view/edges/0").locator(".more-entry").count() == 1
+
+    # A flowchart whose node is literally called "end" and whose label has quotes/brackets.
+    ask(page, "How does a cache work?")
+    page.locator(".turn-wrap").nth(1).locator(".diagram .drawing svg").wait_for()
+    assert 'Cache "hot" [L1]' in page.locator(".turn-wrap").nth(1).locator(".drawing").inner_text()
+    page.locator(".turn-wrap").nth(1).locator(".drawing g.node").nth(1).click()
+    node = item(page, "/turns/1/view/nodes/1")
+    assert node.get_attribute("class") == "item open"
+    assert node.locator(".detail .math math").count() == 1
+    assert page.locator(".diagram .muted").count() == 0  # no drawing fell back to the list
+
+
+def test_web_search_status_and_sources(page) -> None:
+    page.click(".sidebar .newbtn")
+    assert page.locator("#webToggle").get_attribute("aria-pressed") == "true"
+    page.fill("#input", "What's the news in India today?")
+    page.keyboard.press("Enter")
+    status = page.locator(".searching")
+    status.wait_for()
+    assert status.inner_text() == "Searching the web for “india news today”…"
+    done(page)
+    assert page.locator(".searching").count() == 0
+    chip = page.locator("#usage")
+    page.wait_for_function("document.querySelector('#usage').textContent.endsWith('1 search')")
+    assert "Searches: built-in 1" in chip.get_attribute("title")
+    links = page.locator(".sources a")
+    assert links.count() == 2
+    assert links.first.get_attribute("href") == "https://www.example.com/a"
+    assert links.first.get_attribute("rel") == "noopener noreferrer"
+    assert links.first.locator(".host").inner_text() == "example.com"
+    page.reload()
+    page.locator(".sources a").first.wait_for()  # sources are saved with the answer
+
+
+def test_a_pasted_link_is_read_and_cited(page) -> None:
+    page.click(".sidebar .newbtn")
+    page.fill("#input", "What does https://bank.example/rates say?")
+    page.keyboard.press("Enter")
+    status = page.locator(".searching")
+    status.wait_for()
+    assert status.inner_text() == "Reading bank.example…"
+    done(page)
+    say = page.locator(".turn-wrap").last.locator(".say")
+    assert say.inner_text() == "The bank held rates at 5% 1, and nothing else."  # [7] doesn't exist
+    cite = say.locator("a.cite")
+    assert cite.count() == 1 and cite.get_attribute("href") == "https://bank.example/rates"
+    assert cite.get_attribute("title") == "Rates held"
+    source = page.locator(".sources a")
+    assert source.count() == 1 and source.locator(".n").inner_text() == "1"
+
+
+def test_web_off_for_a_conversation_searches_nothing(page, server) -> None:
+    _, llm = server
+    page.click(".sidebar .newbtn")
+    toggle = page.locator("#webToggle")
+    toggle.click()
+    assert toggle.get_attribute("aria-pressed") == "false"
+    before = len(llm.payloads)
+    page.fill("#input", "Any news? https://bank.example/rates")
+    page.keyboard.press("Enter")
+    done(page)
+    assert page.locator(".sources").count() == 0
+    assert "SOURCES" not in llm.payloads[before]
+    page.reload()  # remembered for this conversation
+    assert page.locator("#webToggle").get_attribute("aria-pressed") == "false"
+    page.click(".sidebar .newbtn")  # a new conversation starts with web on
+    assert page.locator("#webToggle").get_attribute("aria-pressed") == "true"
+
+
+# ── the local folder: reading files, and running commands with "!" ────────────
+
+
+class FilesAgentLLM:
+    """The files agent's model (agent-harness ReAct steps), by what the question asks."""
+
+    def __init__(self) -> None:
+        self.steps: dict[str, list[dict]] = {}
+
+    async def complete(self, system, messages, **kwargs):
+        task = json.loads(next(m for m in messages if m["role"] == "user")["content"])
+        q = task["QUESTION"].lower()
+        if not self.steps.get(q):  # a new question, or the same one asked again
+            self.steps[q] = list(self._plan(q))
+        return {"text": json.dumps(self.steps[q].pop(0))}
+
+    @staticmethod
+    def _plan(q: str):
+        if "login" in q:
+            yield {"thought": "", "action": "read", "args": {"path": "src/auth.py"}}
+        yield {"thought": "", "action": "finish", "answer": "done", "confidence": 1}
+
+
+class FilesAnswerLLM:
+    async def stream_complete(self, system, messages, **kwargs):
+        payload = json.loads(messages[0]["content"])
+        sources = payload.get("SOURCES") or []
+        say = f"From {sources[0]['title']} [1]." if sources else "Nothing was read."
+        extra = (
+            {"commands": ["git log -3 -- src/auth.py"]} if "login" in payload["QUESTION"] else {}
+        )
+        yield f"{say}\n{VIEW_MARKER}\n{json.dumps(extra)}"
+
+
+@pytest.fixture(scope="module")
+def files_server(tmp_path_factory):
+    pytest.importorskip("harness", reason="the files agent runs on agent-harness")
+    from interactloop.files import LocalFiles
+
+    root = tmp_path_factory.mktemp("myproject")
+    (root / "src").mkdir()
+    (root / "src" / "auth.py").write_text("def login(user):\n    return check(user)\n")
+    store = ThreadStore(tmp_path_factory.mktemp("e2e-files") / "e2e.db")
+    responder = HarnessResponder(
+        FilesAnswerLLM(), files=LocalFiles(root), search_llm=FilesAgentLLM()
+    )
+    yield from _serve(Conversation(store, responder), root)
+    store.close()
+
+
+@pytest.fixture
+def files_page(files_server):
+    yield from _browse(files_server[0])
+
+
+def test_a_file_the_answer_read_is_cited_and_opens_at_its_lines(files_page, files_server) -> None:
+    page, root = files_page, files_server[1]
+    toggle = page.locator("#folderToggle")
+    assert toggle.inner_text() == root.name and toggle.get_attribute("aria-pressed") == "true"
+    assert f"! command runs it in {root.name}" in page.locator("#input").get_attribute(
+        "placeholder"
+    )
+    page.fill("#input", "How does login work?")
+    page.keyboard.press("Enter")
+    say = page.locator(".turn-wrap").last.locator(".say")
+    say.filter(has_text="From src/auth.py:1-2").wait_for()
+    done(page)
+    assert say.inner_text() == "From src/auth.py:1-2 1."
+    source = page.locator(".sources a")
+    assert source.locator(".host.file").inner_text() == "src/auth.py:1-2"
+    with page.context.expect_page() as opened:
+        source.click()
+    viewer = opened.value
+    viewer.wait_for_load_state()
+    assert viewer.locator("#L1").inner_text().strip().endswith("def login(user):")
+
+
+def test_a_suggested_command_goes_in_the_input_not_straight_to_running(files_page) -> None:
+    page = files_page
+    page.fill("#input", "How does login work?")
+    page.keyboard.press("Enter")
+    chip = page.locator(".commands .chipbtn.cmd")
+    chip.wait_for()
+    done(page)
+    assert chip.inner_text() == "$ git log -3 -- src/auth.py"
+    turns = page.locator(".turn-wrap").count()
+    chip.click()
+    box = page.locator("#input")
+    page.wait_for_function("() => document.getElementById('input').value !== ''")
+    assert box.input_value() == "! git log -3 -- src/auth.py"
+    assert "command" in (box.get_attribute("class") or "")  # monospace: it's a command
+    page.wait_for_timeout(200)
+    assert page.locator(".turn-wrap").count() == turns  # nothing ran: Enter is yours
+
+
+def test_bang_shows_the_output_then_explains_it(files_page) -> None:
+    page = files_page
+    page.fill("#input", "! printf 'one\\ntwo'")
+    page.keyboard.press("Enter")
+    term = page.locator(".turn-wrap").last.locator("figure.term")
+    term.wait_for()
+    assert term.locator("figcaption code").inner_text() == "$ printf 'one\\ntwo'"
+    assert term.locator("pre").inner_text() == "one\ntwo"
+    done(page)
+    turn = page.locator(".turn-wrap").last
+    assert "command" in (turn.locator(".ask").get_attribute("class") or "")
+    say = turn.locator(".say")
+    assert say.inner_text() == "From $ printf 'one\\ntwo' 1."
+    cite = say.locator("a.cite")
+    assert cite.get_attribute("href") == f"#{term.get_attribute('id')}"
+    assert cite.get_attribute("target") is None  # jumps to the output, no new tab
+    cite.click()
+    assert page.evaluate("location.hash") == f"#{term.get_attribute('id')}"
+
+
+def test_a_failing_command_shows_its_exit_code(files_page) -> None:
+    page = files_page
+    page.fill("#input", "! ls no-such-dir")
+    page.keyboard.press("Enter")
+    term = page.locator(".turn-wrap").last.locator("figure.term.failed")
+    term.wait_for()
+    assert term.locator(".exit").inner_text().startswith("exit ")
+    done(page)
+
+
+def test_folder_off_means_no_files_and_no_commands(files_page) -> None:
+    page = files_page
+    toggle = page.locator("#folderToggle")
+    toggle.click()
+    assert toggle.get_attribute("aria-pressed") == "false"
+    assert "! command" not in page.locator("#input").get_attribute("placeholder")
+    page.fill("#input", "How does login work?")
+    page.keyboard.press("Enter")
+    say = page.locator(".turn-wrap").last.locator(".say")
+    say.filter(has_text="Nothing was read.").wait_for()  # answered at once: nothing looked at
+    done(page)
+    page.fill("#input", "! ls")
+    page.keyboard.press("Enter")
+    page.get_by_text("off for this conversation").wait_for()

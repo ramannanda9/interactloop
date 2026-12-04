@@ -1,0 +1,129 @@
+// The view catalog, mirroring interactloop/views.py (the server validates; we render).
+
+export interface Item {
+  label: string;
+  detail: string;
+  code?: string;
+  lang?: string;
+  more?: Answer[]; // questions asked about this item, answered in place
+}
+
+export interface Steps { type: "steps"; title?: string; items: Item[] }
+export interface Cards { type: "cards"; title?: string; items: Item[] }
+export interface Timeline { type: "timeline"; title?: string; items: (Item & { when: string })[] }
+export interface TreeItem extends Item { children?: Item[] }
+export interface Tree { type: "tree"; title?: string; root?: string; items: TreeItem[] }
+export interface Compare {
+  type: "compare";
+  title?: string;
+  columns: string[];
+  rows: (Item & { cells: string[] })[];
+}
+export type X = number | string;
+export interface Series { name: string; points: [X, number][] }
+export interface Chart {
+  type: "chart";
+  title?: string;
+  kind: "line" | "bar";
+  x_label: string;
+  y_label: string;
+  series: Series[];
+  notes?: (Item & { x: X })[];
+}
+export interface Param {
+  name: string;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  unit?: string;
+}
+export interface WhatIf {
+  type: "whatif";
+  title?: string;
+  params: Param[];
+  formula: string;
+  output: { label: string; unit?: string };
+  insight?: string;
+}
+
+export interface DiagramNode extends Item { id: string }
+/** Edges are tappable items in sequence diagrams (the messages), plain lines otherwise. */
+export interface DiagramEdge { from: string; to: string; label?: string; detail?: string; more?: Answer[] }
+export interface Diagram {
+  type: "diagram";
+  title?: string;
+  kind: "flow" | "sequence" | "state";
+  direction?: "TD" | "LR";
+  nodes: DiagramNode[];
+  edges: DiagramEdge[];
+}
+
+export type View = Steps | Cards | Timeline | Tree | Compare | Chart | WhatIf | Diagram;
+
+/**
+ * A turn, or an answer stored under an item. `pending` while it streams. The view is
+ * optional (talk when talking is enough); `code` is a snippet under the text, and
+ * `fixes` is the path of the earlier code it corrects.
+ */
+export interface Answer {
+  id: string;
+  ask?: string;
+  say: string;
+  view?: View;
+  code?: string;
+  lang?: string;
+  fixes?: string;
+  /** While pending: what's happening ("Searching the web for …", "Reading example.com…"). */
+  status?: string;
+  /** A command typed with "!" and what it printed; shown above the explanation. */
+  output?: CommandOutput;
+  /** Commands the answer suggests running in the folder; a chip puts one in the input. */
+  commands?: string[];
+  /** What was searched, and the sources used; `n` matches the [n] citations in the text. */
+  searches?: string[];
+  sources?: Source[];
+  followups?: string[];
+  pending?: boolean;
+}
+
+export interface ThreadState {
+  turns: (Answer & { ask: string })[];
+  opened: string[];
+}
+
+export const emptyState = (): ThreadState => ({ turns: [], opened: [] });
+
+export interface CommandOutput {
+  cmd: string;
+  text: string;
+  /** null: stopped after the time limit. */
+  exit: number | null;
+  cut: boolean;
+}
+
+export interface Source {
+  url: string;
+  title: string;
+  n?: number;
+}
+
+/** Since the server started, from /api/usage. */
+export interface Usage {
+  calls: number;
+  tokens_in: number;
+  tokens_out: number;
+  cost_usd: number;
+  searches: Record<string, number>;
+  cached: number;
+}
+
+/** What looking things up can do, from /api/info. */
+export interface WebInfo {
+  builtin: boolean;
+  sources: string[];
+  fetch: boolean;
+  /** The folder answers may look through (where the server was started), or null. */
+  folder: string | null;
+}

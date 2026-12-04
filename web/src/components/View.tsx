@@ -1,0 +1,37 @@
+import type { View as ViewT } from "../types";
+import { Cards, Steps, Timeline } from "../views/Lists";
+import { Compare } from "../views/Compare";
+import { Tree } from "../views/Tree";
+import { Chart } from "../views/Chart";
+import { WhatIf } from "../views/WhatIf";
+import { Diagram } from "../views/Diagram";
+
+export function View({ view, path }: { view: ViewT; path: string }) {
+  return (
+    <div className="view" data-path={path}>
+      {view.title && <p className="view-title">{view.title}</p>}
+      <Body view={view} path={path} />
+    </div>
+  );
+}
+
+function Body({ view, path }: { view: ViewT; path: string }) {
+  switch (view.type) {
+    case "steps":
+      return <Steps view={view} path={path} />;
+    case "timeline":
+      return <Timeline view={view} path={path} />;
+    case "compare":
+      return <Compare view={view} path={path} />;
+    case "tree":
+      return <Tree view={view} path={path} />;
+    case "chart":
+      return <Chart view={view} path={path} />;
+    case "whatif":
+      return <WhatIf view={view} path={path} />;
+    case "diagram":
+      return <Diagram view={view} path={path} />;
+    default:
+      return <Cards view={view} path={path} />;
+  }
+}

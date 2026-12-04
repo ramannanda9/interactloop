@@ -1,0 +1,686 @@
+"""Web search and page reading for models without a search tool of their own.
+
+A source turns a query into results `{"url", "title", "snippet", "date"?}`. Sources are
+whatever the person configured (see `interactloop.settings`): any MCP server with a search
+tool, or a built-in keyless one (GDELT for news, Wikipedia). MCP servers answer in many
+shapes, so `parse_results` accepts JSON lists, objects that wrap them, and plain text.
+
+Pages are read with agent-harness's HTTPFetch (http/https only, size-capped) and reduced
+to text. Nothing here decides *whether* to search; the responder does.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import json
+import logging
+import re
+import sqlite3
+import time
+from collections.abc import Callable
+from html.parser import HTMLParser
+from typing import Any, ClassVar, Protocol
+from urllib.parse import quote, urlparse
+from xml.etree import ElementTree
+
+from interactloop.settings import SearchConfig, SourceConfig
+
+log = logging.getLogger(__name__)
+
+PER_QUERY = 5  # results kept per query
+SOURCE_TIMEOUT = 6.0  # a slow source shouldn't hold up the answer; it becomes a note
+MAX_SNIPPET = 400
+MAX_PAGE_TEXT = 6000
+MAX_PAGES = 2  # links read per question
+USER_AGENT = "interactloop (local research assistant)"
+
+Result = dict[str, str]
+
+
+class SearchSource(Protocol):
+    name: str
+
+    async def search(self, query: str, limit: int) -> list[Result]: ...
+
+    async def close(self) -> None: ...
+
+
+# ── sources ───────────────────────────────────────────────────────────────────
+
+
+class MCPSearch:
+    """Any MCP server with a search tool. Connects on first use and stays connected."""
+
+    def __init__(self, cfg: SourceConfig) -> None:
+        self.name = cfg.name
+        self._cfg = cfg
+        self._conn: Any = None
+        self._tool: Any = None
+        self._arg = "query"
+        self._lock = asyncio.Lock()
+
+    async def _connect(self) -> None:
+        from tools.mcp import MCPServerConnection  # agent-harness[mcp]
+
+        if self._cfg.url:
+            from tools.mcp.auth import StreamableHttpServerParams
+
+            params: Any = StreamableHttpServerParams(url=self._cfg.url, headers=self._cfg.headers)
+        else:
+            import os
+
+            from mcp import StdioServerParameters
+
+            cmd = self._cfg.command or []
+            params = StdioServerParameters(
+                command=cmd[0], args=cmd[1:], env={**os.environ, **self._cfg.env}
+            )
+        conn = MCPServerConnection(params, server_name=self.name)
+        await conn.connect()
+        self._conn = conn
+        self._tool = pick_search_tool(conn.tools, self._cfg.tool)
+        self._arg = query_argument(getattr(self._tool, "input_schema", {}) or {})
+
+    async def search(self, query: str, limit: int) -> list[Result]:
+        async with self._lock:
+            if self._conn is None:
+                await self._connect()
+        raw = await self._tool.execute(**{self._arg: query})
+        if isinstance(raw, dict) and set(raw) == {"error"}:
+            raise RuntimeError(str(raw["error"]))
+        return parse_results(raw)[:limit]
+
+    async def close(self) -> None:
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
+
+
+class GdeltSearch:
+    """News articles from the GDELT DOC API: free, keyless, official, recent coverage."""
+
+    URL = "https://api.gdeltproject.org/api/v2/doc/doc"
+
+    def __init__(self, name: str = "gdelt") -> None:
+        self.name = name
+
+    async def search(self, query: str, limit: int) -> list[Result]:
+        params = {
+            "query": query,
+            "mode": "artlist",
+            "format": "json",
+            "maxrecords": str(max(limit, 5)),
+            "sort": "datedesc",
+            "timespan": "2weeks",
+        }
+        data = await _get_json(self.URL, params)
+        out = []
+        for a in (data or {}).get("articles") or []:
+            if a.get("url") and a.get("title"):
+                out.append(
+                    {
+                        "url": a["url"],
+                        "title": a["title"],
+                        "snippet": f"{a.get('domain', '')} · {a.get('sourcecountry', '')}".strip(
+                            " ·"
+                        ),
+                        "date": _gdelt_date(a.get("seendate", "")),
+                    }
+                )
+        return out[:limit]
+
+    async def close(self) -> None:
+        pass
+
+
+class WikipediaSearch:
+    """Wikipedia's own search API: free, keyless, official. Background, not news."""
+
+    URL = "https://en.wikipedia.org/w/api.php"
+
+    def __init__(self, name: str = "wikipedia") -> None:
+        self.name = name
+
+    async def search(self, query: str, limit: int) -> list[Result]:
+        params = {
+            "action": "query",
+            "list": "search",
+            "srsearch": query,
+            "srlimit": str(limit),
+            "format": "json",
+            "utf8": "1",
+        }
+        data = await _get_json(self.URL, params)
+        out = []
+        for hit in ((data or {}).get("query") or {}).get("search") or []:
+            title = hit.get("title", "")
+            out.append(
+                {
+                    "url": "https://en.wikipedia.org/wiki/" + quote(title.replace(" ", "_")),
+                    "title": title,
+                    "snippet": _strip_tags(hit.get("snippet", "")),
+                }
+            )
+        return out
+
+    async def close(self) -> None:
+        pass
+
+
+class HackerNewsSearch:
+    """Hacker News stories via Algolia's public API: free, keyless. Tech news and discussion."""
+
+    URL = "https://hn.algolia.com/api/v1/search"
+
+    def __init__(self, name: str = "hackernews") -> None:
+        self.name = name
+
+    async def search(self, query: str, limit: int) -> list[Result]:
+        params = {"query": query, "tags": "story", "hitsPerPage": str(limit)}
+        data = await _get_json(self.URL, params)
+        out = []
+        for hit in (data or {}).get("hits") or []:
+            item = f"https://news.ycombinator.com/item?id={hit.get('objectID', '')}"
+            if not hit.get("title"):
+                continue
+            points, comments = hit.get("points") or 0, hit.get("num_comments") or 0
+            out.append(
+                {
+                    "url": hit.get("url") or item,
+                    "title": hit["title"],
+                    "snippet": _strip_tags(hit.get("story_text") or "")[:MAX_SNIPPET]
+                    or f"{points} points, {comments} comments on Hacker News ({item})",
+                    "date": str(hit.get("created_at", ""))[:10],
+                }
+            )
+        return out
+
+    async def close(self) -> None:
+        pass
+
+
+class StackExchangeSearch:
+    """Stack Overflow questions via the Stack Exchange API: free, keyless (with a daily
+    quota per IP). Programming problems and how-tos."""
+
+    URL = "https://api.stackexchange.com/2.3/search/advanced"
+
+    def __init__(self, name: str = "stackexchange", site: str = "stackoverflow") -> None:
+        self.name, self.site = name, site
+
+    async def search(self, query: str, limit: int) -> list[Result]:
+        params = {
+            "q": query,
+            "site": self.site,
+            "order": "desc",
+            "sort": "relevance",
+            "pagesize": str(limit),
+        }
+        data = await _get_json(self.URL, params)
+        out = []
+        for q in (data or {}).get("items") or []:
+            if not q.get("link"):
+                continue
+            answered = "answered" if q.get("is_answered") else "unanswered"
+            tags = ", ".join(q.get("tags") or [])
+            out.append(
+                {
+                    "url": q["link"],
+                    "title": html.unescape(q.get("title", "")),
+                    "snippet": f"{q.get('score', 0)} votes, {answered}; tags: {tags}",
+                    "date": time.strftime("%Y-%m-%d", time.gmtime(q.get("creation_date", 0))),
+                }
+            )
+        return out
+
+    async def close(self) -> None:
+        pass
+
+
+class ArxivSearch:
+    """Research papers from arXiv's public API: free, keyless."""
+
+    URL = "https://export.arxiv.org/api/query"
+    _NS: ClassVar[dict[str, str]] = {"a": "http://www.w3.org/2005/Atom"}
+
+    def __init__(self, name: str = "arxiv") -> None:
+        self.name = name
+
+    async def search(self, query: str, limit: int) -> list[Result]:
+        params = {"search_query": f"all:{query}", "max_results": str(limit), "sortBy": "relevance"}
+        root = ElementTree.fromstring(await _get_text(self.URL, params))
+        out = []
+        for entry in root.findall("a:entry", self._NS):
+            url = (entry.findtext("a:id", "", self._NS) or "").strip()
+            title = re.sub(r"\s+", " ", entry.findtext("a:title", "", self._NS) or "").strip()
+            if url.startswith("http") and title:
+                summary = re.sub(r"\s+", " ", entry.findtext("a:summary", "", self._NS) or "")
+                out.append(
+                    {
+                        "url": url,
+                        "title": title,
+                        "snippet": summary.strip()[:MAX_SNIPPET],
+                        "date": (entry.findtext("a:published", "", self._NS) or "")[:10],
+                    }
+                )
+        return out
+
+    async def close(self) -> None:
+        pass
+
+
+# What each built-in source is good for; the search step routes queries by this.
+KIND_ABOUT = {
+    "gdelt": "news from the last two weeks, worldwide",
+    "wikipedia": "background: people, places, organizations, history, concepts",
+    "hackernews": "tech industry news, launches and developer discussion",
+    "stackexchange": "programming errors, how-tos and code questions",
+    "arxiv": "research papers and preprints",
+}
+_KINDS = {
+    "gdelt": GdeltSearch,
+    "wikipedia": WikipediaSearch,
+    "hackernews": HackerNewsSearch,
+    "stackexchange": StackExchangeSearch,
+    "arxiv": ArxivSearch,
+}
+
+
+def build_source(cfg: SourceConfig) -> SearchSource:
+    source: Any = _KINDS[cfg.kind](cfg.name) if cfg.kind in _KINDS else MCPSearch(cfg)
+    source.about = cfg.about or KIND_ABOUT.get(cfg.kind, "general web search")
+    source.fallback = cfg.when == "fallback"
+    return source
+
+
+def _about(source: Any) -> str:
+    return getattr(source, "about", "") or "general web search"
+
+
+def _is_fallback(source: Any) -> bool:
+    return bool(getattr(source, "fallback", False))
+
+
+# ── the search service ────────────────────────────────────────────────────────
+
+
+class SearchCache:
+    """Search results kept on this machine for a while, so asking again (a follow-up, a
+    reload, the same question in another conversation) doesn't pay for the same search.
+    One table in the app's SQLite file; rows older than the TTL are ignored and purged.
+    Only successful searches with results are kept."""
+
+    def __init__(
+        self, path: str, ttl_seconds: float, clock: Callable[[], float] = time.time
+    ) -> None:
+        self.ttl = ttl_seconds
+        self._clock = clock
+        self._db = sqlite3.connect(path, check_same_thread=False)
+        self._db.execute(
+            "CREATE TABLE IF NOT EXISTS search_cache (source TEXT, query TEXT, at REAL,"
+            " results TEXT, PRIMARY KEY (source, query))"
+        )
+        self._db.commit()
+
+    @staticmethod
+    def _key(query: str) -> str:
+        return re.sub(r"\s+", " ", query).strip().lower()
+
+    def get(self, source: str, query: str) -> list[Result] | None:
+        row = self._db.execute(
+            "SELECT results FROM search_cache WHERE source = ? AND query = ? AND at > ?",
+            (source, self._key(query), self._clock() - self.ttl),
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def put(self, source: str, query: str, results: list[Result]) -> None:
+        now = self._clock()
+        self._db.execute("DELETE FROM search_cache WHERE at <= ?", (now - self.ttl,))
+        self._db.execute(
+            "INSERT OR REPLACE INTO search_cache VALUES (?, ?, ?, ?)",
+            (source, self._key(query), now, json.dumps(results, ensure_ascii=False)),
+        )
+        self._db.commit()
+
+    def close(self) -> None:
+        self._db.close()
+
+
+class WebSearch:
+    """The configured sources, queried together. Failures become notes, never errors."""
+
+    def __init__(
+        self,
+        config: SearchConfig,
+        sources: list[SearchSource] | None = None,
+        cache: SearchCache | None = None,
+    ) -> None:
+        self.config = config
+        self.sources = sources if sources is not None else [build_source(s) for s in config.sources]
+        self.cache = cache
+        self.meter: Any = None  # set by the responder: counts searches per source
+
+    @property
+    def names(self) -> list[str]:
+        return [s.name for s in self.sources]
+
+    @property
+    def primary(self) -> list[Any]:
+        return [s for s in self.sources if not _is_fallback(s)]
+
+    @property
+    def fallback(self) -> list[Any]:
+        return [s for s in self.sources if _is_fallback(s)]
+
+    def choices(self) -> list[dict[str, str]]:
+        """What the search step may route a query to: each first-choice source, and "web"
+        (the fallback sources) when there are any."""
+        out = [{"name": s.name, "about": _about(s)} for s in self.primary]
+        if self.fallback:
+            out.append({"name": "web", "about": "general web search, for anything else"})
+        return out
+
+    def _route(self, where: str | None) -> tuple[list[Any], list[Any]]:
+        """→ (sources to ask first, sources to ask if those find nothing)."""
+        primary, fallback = self.primary, self.fallback
+        named = next((s for s in primary if s.name == where), None)
+        if named is not None:
+            return [named], fallback
+        if where:  # "web", a fallback source's name, or a name we don't have
+            return (fallback or primary), []
+        return (primary or fallback), (fallback if primary else [])
+
+    async def search(
+        self, plan: list[str] | list[tuple[str, str | None]]
+    ) -> tuple[list[Result], list[str]]:
+        """Each query goes to the source it was routed to (or every first-choice source);
+        a query that finds nothing there goes to the fallback sources.
+        → (results deduplicated by URL in query order, notes about sources that failed)."""
+        routed = [(p, None) if isinstance(p, str) else p for p in plan]
+        first = [(q, *self._route(where)) for q, where in routed]
+        found: dict[str, list[Any]] = {q: [] for q, _ in routed}
+        for (q, _src), got in await self._run([(q, s) for q, ss, _ in first for s in ss]):
+            found[q].append(got)
+        empty = [
+            (q, fb)
+            for q, _, fb in first
+            if fb and not any(isinstance(g, list) and g for g in found[q])
+        ]
+        for (q, _src), got in await self._run([(q, s) for q, fb in empty for s in fb]):
+            found[q].append(got)
+        results: list[Result] = []
+        seen: set[str] = set()
+        notes: list[str] = []
+        for q, _ in routed:
+            for got in found[q]:
+                if isinstance(got, tuple):  # (source name, exception)
+                    notes.append(got[0])
+                    continue
+                for r in got:
+                    if r["url"] not in seen:
+                        seen.add(r["url"])
+                        results.append(r)
+        return results, sorted(set(notes))
+
+    async def _run(self, jobs: list[tuple[str, Any]]) -> list[tuple[tuple[str, Any], Any]]:
+        """Ask each (query, source), from the cache when fresh. A failure comes back as
+        (note, exception) instead of results."""
+        cached = [self.cache.get(s.name, q) if self.cache else None for q, s in jobs]
+        misses = [job for job, hit in zip(jobs, cached, strict=True) if hit is None]
+        fetched = iter(
+            await asyncio.gather(
+                *(asyncio.wait_for(s.search(q, PER_QUERY), SOURCE_TIMEOUT) for q, s in misses),
+                return_exceptions=True,
+            )
+        )
+        out: list[tuple[tuple[str, Any], Any]] = []
+        for (_q, source), hit in zip(jobs, cached, strict=True):
+            if self.meter is not None:  # every call to a source counts, failed or not
+                self.meter.search(source.name, cached=hit is not None)
+        for (query, source), hit in zip(jobs, cached, strict=True):
+            got: Any = hit if hit is not None else next(fetched)
+            if isinstance(got, BaseException):
+                log.warning("search source %s failed for %r: %r", source.name, query, got)
+                reason = "timed out" if isinstance(got, asyncio.TimeoutError) else "failed"
+                got = (f"{source.name} {reason}", got)
+            elif hit is None and self.cache and got:
+                self.cache.put(source.name, query, got)
+            out.append(((query, source), got))
+        return out
+
+    async def close(self) -> None:
+        for s in self.sources:
+            try:
+                await s.close()
+            except Exception:
+                log.debug("closing %s failed", s.name, exc_info=True)
+        if self.cache:
+            self.cache.close()
+
+
+# ── reading pages ─────────────────────────────────────────────────────────────
+
+_URL = re.compile(r"https?://[^\s<>\"'()\[\]]+[^\s<>\"'()\[\].,;:!?]")
+
+
+def links_in(text: str) -> list[str]:
+    """http(s) links in what the person wrote, in order, without duplicates."""
+    seen: list[str] = []
+    for url in _URL.findall(text or ""):
+        if url not in seen:
+            seen.append(url)
+    return seen[:MAX_PAGES]
+
+
+async def read_page(url: str, fetcher: Any = None) -> Result:
+    """The page as text: `{"url", "title", "snippet"}` (snippet = its text, capped).
+    Raises on non-http(s) URLs, network errors and non-text responses."""
+    if urlparse(url).scheme not in ("http", "https"):
+        raise ValueError(f"only http(s) links can be read: {url}")
+    if fetcher is None:
+        from tools.builtin.http_fetch import HTTPFetch  # agent-harness, size-capped GET
+
+        fetcher = HTTPFetch(max_bytes=512 * 1024)
+    got = await fetcher.execute(url=url)
+    if "error" in got:
+        raise RuntimeError(got["error"])
+    if got.get("status", 200) >= 400:
+        raise RuntimeError(f"HTTP {got['status']}")
+    kind = got.get("content_type", "")
+    body = got.get("body", "")
+    if "html" in kind or body.lstrip()[:15].lower().startswith(("<!doctype", "<html")):
+        title, text = html_to_text(body)
+    elif kind.startswith(("text/", "application/json")) or not kind:
+        title, text = "", body
+    else:
+        raise RuntimeError(f"not a text page ({kind})")
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return {"url": got.get("url") or url, "title": title or url, "snippet": text[:MAX_PAGE_TEXT]}
+
+
+class _Text(HTMLParser):
+    SKIP = frozenset(
+        {"script", "style", "noscript", "svg", "nav", "footer", "header", "form", "template"}
+    )
+    BLOCK = frozenset(
+        {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "tr", "section", "article", "pre"}
+    )
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.title = ""
+        self._skip = 0
+        self._in_title = False
+
+    def handle_starttag(self, tag: str, attrs: Any) -> None:
+        if tag in self.SKIP:
+            self._skip += 1
+        elif tag == "title":
+            self._in_title = True
+        elif tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self.SKIP:
+            self._skip = max(0, self._skip - 1)
+        elif tag == "title":
+            self._in_title = False
+        elif tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title += data
+        elif not self._skip:
+            self.parts.append(data)
+
+
+def html_to_text(html: str) -> tuple[str, str]:
+    parser = _Text()
+    parser.feed(html)
+    lines = (re.sub(r"[ \t\r\f\v]+", " ", ln).strip() for ln in "".join(parser.parts).split("\n"))
+    text = "\n".join(ln for ln in lines if ln)
+    return re.sub(r"\s+", " ", parser.title).strip(), text
+
+
+# ── tolerant parsing of what MCP search tools return ─────────────────────────
+
+_URL_KEYS = ("url", "link", "href", "uri")
+_TITLE_KEYS = ("title", "name", "headline")
+_SNIPPET_KEYS = ("description", "snippet", "content", "text", "summary", "body", "extra_snippets")
+_DATE_KEYS = ("date", "age", "page_age", "published", "published_date", "publishedDate")
+
+
+def parse_results(raw: Any) -> list[Result]:
+    """Search results from a JSON list, an object wrapping one, or plain text."""
+    if isinstance(raw, str):
+        try:
+            return parse_results(json.loads(raw))
+        except (json.JSONDecodeError, ValueError):
+            return _from_text(raw)
+    if isinstance(raw, list) and raw and all(isinstance(x, dict) for x in raw):
+        if any(_first(x, _URL_KEYS) for x in raw):
+            return [r for r in (_from_dict(x) for x in raw) if r]
+        # MCP content parts: [{"type": "text", "content": "..."}]
+        texts = [str(x.get("content") or x.get("text") or "") for x in raw]
+        return parse_results("\n".join(texts))
+    if isinstance(raw, dict):
+        for value in raw.values():  # {"web": {"results": [...]}}, {"results": [...]}, ...
+            found = parse_results(value) if isinstance(value, (list, dict)) else []
+            if found:
+                return found
+        single = _from_dict(raw)
+        return [single] if single else []
+    return []
+
+
+def _from_dict(d: dict) -> Result | None:
+    url = _first(d, _URL_KEYS)
+    if not url or not str(url).startswith(("http://", "https://")):
+        return None
+    out = {
+        "url": str(url),
+        "title": str(_first(d, _TITLE_KEYS) or url)[:200],
+        "snippet": _strip_tags(_flat(_first(d, _SNIPPET_KEYS)))[:MAX_SNIPPET],
+    }
+    date = _first(d, _DATE_KEYS)
+    if date:
+        out["date"] = str(date)[:40]
+    return out
+
+
+def _from_text(text: str) -> list[Result]:
+    """Plain-text results: blocks with Title:/URL:/Description: lines, or bare links."""
+    out: list[Result] = []
+    for block in re.split(r"\n\s*\n", text):
+        url = re.search(r"https?://\S+", block)
+        if not url:
+            continue
+        lines = [ln.strip() for ln in block.strip().splitlines() if ln.strip()]
+        fields = {}
+        for ln in lines:
+            m = re.match(r"(\w+)\s*:\s*(.+)", ln)
+            if m:
+                fields[m.group(1).lower()] = m.group(2).strip()
+        title = fields.get("title") or next((ln for ln in lines if url.group(0) not in ln), "")
+        snippet = fields.get("description") or fields.get("snippet") or ""
+        out.append(
+            {
+                "url": url.group(0).rstrip(".,;)"),
+                "title": (title or url.group(0))[:200],
+                "snippet": snippet[:MAX_SNIPPET],
+            }
+        )
+    return out
+
+
+def _first(d: dict, keys: tuple[str, ...]) -> Any:
+    for k in keys:
+        if d.get(k):
+            return d[k]
+    return None
+
+
+def _flat(value: Any) -> str:
+    if isinstance(value, list):
+        return " ".join(str(v) for v in value)
+    return str(value or "")
+
+
+def _strip_tags(text: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", text)).strip()
+
+
+def pick_search_tool(tools: list[Any], wanted: str | None) -> Any:
+    if not tools:
+        raise RuntimeError("the MCP server offers no tools")
+    if wanted:
+        for t in tools:
+            if t.name == wanted:
+                return t
+        raise RuntimeError(f"no tool named {wanted!r} (it has {', '.join(t.name for t in tools)})")
+    for t in tools:
+        if "search" in t.name.lower() and "image" not in t.name.lower():
+            return t
+    raise RuntimeError(
+        "no search tool found; set `tool` to one of " + ", ".join(t.name for t in tools)
+    )
+
+
+def query_argument(schema: dict) -> str:
+    props = schema.get("properties") or {}
+    for name in ("query", "q", "search_query", "search", "term"):
+        if name in props:
+            return name
+    for name in schema.get("required") or []:
+        if (props.get(name) or {}).get("type") == "string":
+            return name
+    return "query"
+
+
+def _gdelt_date(raw: str) -> str:
+    m = re.match(r"(\d{4})(\d{2})(\d{2})", raw or "")
+    return f"{m.group(1)}-{m.group(2)}-{m.group(3)}" if m else ""
+
+
+async def _get_text(url: str, params: dict[str, str]) -> str:
+    import httpx
+
+    async with httpx.AsyncClient(timeout=SOURCE_TIMEOUT, headers={"User-Agent": USER_AGENT}) as c:
+        resp = await c.get(url, params=params)
+        resp.raise_for_status()
+        return resp.text[:2_000_000]
+
+
+async def _get_json(url: str, params: dict[str, str]) -> Any:
+    import httpx
+
+    async with httpx.AsyncClient(timeout=SOURCE_TIMEOUT, headers={"User-Agent": USER_AGENT}) as c:
+        resp = await c.get(url, params=params)
+        resp.raise_for_status()
+        try:
+            return resp.json()
+        except ValueError as exc:  # GDELT answers plain text for bad queries
+            raise RuntimeError(resp.text[:200]) from exc

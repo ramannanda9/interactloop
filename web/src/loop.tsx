@@ -1,0 +1,315 @@
+// The interaction loop on the client: one AG-UI HttpAgent per thread, the list of threads,
+// plus the UI-only state (which items are open, folded answers, half-typed questions, chart
+// tables) that never goes to the server.
+
+import { HttpAgent } from "@ag-ui/client";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { explored } from "./lib/paths";
+import { emptyState, type ThreadState, type Usage, type WebInfo } from "./types";
+
+export interface ThreadInfo {
+  id: string;
+  title: string;
+  updated: number;
+}
+
+const UNDO_MS = 8000; // the server keeps a deleted thread restorable for 60s
+
+const uid = () => (crypto.randomUUID?.() ?? String(Math.random()).slice(2)).replace(/-/g, "").slice(0, 16);
+
+export interface Loop {
+  threadId: string;
+  state: ThreadState;
+  busy: boolean;
+  canAnswer: boolean;
+  llm: string | null;
+  /** Model calls, tokens and searches since the server started. */
+  usage: Usage | null;
+  /** Whether this conversation may look things up (search, read links), and what it can use. */
+  web: WebInfo;
+  webOn: boolean;
+  toggleWeb(): void;
+  /** Whether this conversation may look through the local folder. */
+  filesOn: boolean;
+  toggleFiles(): void;
+  /** Put text in the input box (a suggested command), without sending it. */
+  prefill(text: string): void;
+  prefilled: { text: string; n: number } | null;
+  error: string | null;
+  /** The slot whose line is streaming in, and the text so far. */
+  streaming: { path: string; text: string } | null;
+
+  ask(text: string): void;
+  askAbout(itemPath: string, question?: string): void;
+  explain(text: string, path: string): void;
+  stop(): void;
+  openThread(id: string): void;
+  newThread(): void;
+
+  threads: ThreadInfo[];
+  renameThread(id: string, title: string): void;
+  deleteThread(id: string): void;
+  /** The thread just deleted, while it can still be restored. */
+  deleted: ThreadInfo | null;
+  undoDelete(): void;
+
+  isFolded(turnId: string): boolean;
+  toggleFold(turnId: string): void;
+
+  isOpen(path: string): boolean;
+  toggle(path: string): void;
+  draft(path: string): string;
+  setDraft(path: string, text: string): void;
+  tableOn(path: string): boolean;
+  toggleTable(path: string): void;
+}
+
+const LoopContext = createContext<Loop | null>(null);
+
+export function useLoop(): Loop {
+  const loop = useContext(LoopContext);
+  if (!loop) throw new Error("useLoop outside <LoopProvider>");
+  return loop;
+}
+
+/** Conversations with a toggle turned off, kept across reloads. */
+const stored = (key: string) => new Set(JSON.parse(localStorage.getItem(key) || "[]") as string[]);
+
+function flip(set: Set<string>, id: string, key: string): Set<string> {
+  const n = new Set(set);
+  if (!n.delete(id)) n.add(id);
+  localStorage.setItem(key, JSON.stringify([...n]));
+  return n;
+}
+
+type Props = { action: "ask" | "deeper" | "explain"; path?: string; question?: string; text?: string };
+
+export function LoopProvider({ children }: { children: React.ReactNode }) {
+  const [threadId, setThreadId] = useState(() => localStorage.getItem("il-thread") || uid());
+  const [state, setState] = useState<ThreadState>(emptyState);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [streaming, setStreaming] = useState<Loop["streaming"]>(null);
+  const [info, setInfo] = useState<{ llm: string | null; can_answer: boolean; web?: WebInfo }>({
+    llm: null,
+    can_answer: true,
+  });
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [webOff, setWebOff] = useState<Set<string>>(() => stored("il-web-off"));
+  const [filesOff, setFilesOff] = useState<Set<string>>(() => stored("il-files-off"));
+  const [prefilled, setPrefilled] = useState<Loop["prefilled"]>(null);
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [drafts, setDrafts] = useState<Map<string, string>>(new Map());
+  const [tables, setTables] = useState<Set<string>>(new Set());
+  const [folded, setFolded] = useState<Set<string>>(new Set());
+  const [threads, setThreads] = useState<ThreadInfo[]>([]);
+  const [deleted, setDeleted] = useState<(ThreadInfo & { wasOpen: boolean }) | null>(null);
+  const openedSinceRun = useRef(new Set<string>());
+  const runs = useRef(0); // a thread load that lands after a run started must not undo it
+  const undoTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+
+  const refreshThreads = useCallback(() => {
+    fetch("/api/threads")
+      .then((r) => r.json())
+      .then(setThreads)
+      .catch(() => {});
+  }, []);
+  // A finished run can add a thread or change its title and order, and adds to usage.
+  useEffect(() => {
+    if (busy) return;
+    refreshThreads();
+    fetch("/api/usage")
+      .then((r) => r.json())
+      .then((u) => setUsage("calls" in u ? u : null))
+      .catch(() => {});
+  }, [busy, threadId, refreshThreads]);
+
+  const agent = useMemo(() => new HttpAgent({ url: "/api/agent", threadId }), [threadId]);
+
+  useEffect(() => {
+    fetch("/api/info")
+      .then((r) => r.json())
+      .then(setInfo)
+      .catch((e) => setError(String(e)));
+  }, []);
+
+  // Load the thread; items someone already asked about start open.
+  useEffect(() => {
+    localStorage.setItem("il-thread", threadId);
+    let live = true;
+    const startedAt = runs.current;
+    fetch(`/api/threads/${encodeURIComponent(threadId)}`)
+      .then((r) => r.json())
+      .then((s: ThreadState) => {
+        if (!live || runs.current !== startedAt) return;
+        setState(s);
+        setOpen(new Set(explored(s)));
+      })
+      .catch((e) => live && setError(String(e)));
+    return () => {
+      live = false;
+    };
+  }, [threadId]);
+
+  const run = useCallback(
+    async (props: Props, text?: string) => {
+      if (busy) return;
+      setBusy(true);
+      setError(null);
+      runs.current++;
+      agent.setMessages(text ? [{ id: uid(), role: "user", content: text }] : []);
+      agent.setState({}); // the server owns the thread; its snapshot arrives first
+      const opened = [...openedSinceRun.current];
+      openedSinceRun.current.clear();
+      try {
+        await agent.runAgent(
+          { runId: uid(), forwardedProps: { ...props, opened, web: !webOff.has(threadId), files: !filesOff.has(threadId) } },
+          {
+            onStateChanged: ({ state: s }) => setState(s as ThreadState),
+            onStateDeltaEvent: ({ event }) => {
+              for (const op of event.delta as { op: string; path: string; value?: { pending?: boolean } }[]) {
+                if (op.op === "add" && op.value?.pending) setStreaming({ path: op.path, text: "" });
+              }
+            },
+            onTextMessageContentEvent: ({ textMessageBuffer }) =>
+              setStreaming((s) => (s ? { ...s, text: textMessageBuffer } : s)),
+            onRunErrorEvent: ({ event }) => setError(event.message),
+          },
+        );
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") setError((e as Error).message);
+      } finally {
+        setStreaming(null);
+        setBusy(false);
+      }
+    },
+    [agent, busy, webOff, filesOff, threadId],
+  );
+
+  const reloadThread = useCallback(() => {
+    fetch(`/api/threads/${encodeURIComponent(threadId)}`)
+      .then((r) => r.json())
+      .then(setState);
+  }, [threadId]);
+
+  const openPath = (path: string) => {
+    setOpen((o) => new Set(o).add(path));
+    openedSinceRun.current.add(path);
+  };
+
+  const loop: Loop = {
+    threadId,
+    state,
+    busy,
+    canAnswer: info.can_answer,
+    llm: info.llm,
+    usage,
+    web: info.web ?? { builtin: false, sources: [], fetch: false, folder: null },
+    webOn: !webOff.has(threadId),
+    toggleWeb: () => setWebOff((w) => flip(w, threadId, "il-web-off")),
+    filesOn: !filesOff.has(threadId),
+    toggleFiles: () => setFilesOff((f) => flip(f, threadId, "il-files-off")),
+    prefill: (text) => setPrefilled((p) => ({ text, n: (p?.n ?? 0) + 1 })),
+    prefilled,
+    error,
+    streaming,
+
+    ask: (text) => text.trim() && run({ action: "ask" }, text.trim()),
+    askAbout: (itemPath, question) => {
+      setDrafts((d) => {
+        const n = new Map(d);
+        n.delete(itemPath);
+        return n;
+      });
+      openPath(itemPath);
+      run({ action: "deeper", path: itemPath, question: (question ?? "").trim() });
+    },
+    explain: (text, path) => run({ action: "explain", text, path }),
+    stop: () => {
+      agent.abortRun();
+      reloadThread(); // drop the half-written slot; the server never saved it
+    },
+    openThread: (id) => {
+      if (busy) return;
+      setOpen(new Set());
+      setDrafts(new Map());
+      setTables(new Set());
+      setFolded(new Set());
+      setError(null);
+      setThreadId(id);
+    },
+    newThread: () => loop.openThread(uid()),
+
+    threads,
+    renameThread: (id, title) => {
+      if (!title.trim()) return;
+      setThreads((ts) => ts.map((t) => (t.id === id ? { ...t, title: title.trim() } : t)));
+      fetch(`/api/threads/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title }),
+      })
+        .catch((e) => setError(String(e)))
+        .finally(refreshThreads);
+    },
+    deleteThread: (id) => {
+      const t = threads.find((x) => x.id === id);
+      if (!t || (busy && id === threadId)) return;
+      setThreads((ts) => ts.filter((x) => x.id !== id));
+      const wasOpen = id === threadId;
+      if (wasOpen) loop.newThread();
+      fetch(`/api/threads/${encodeURIComponent(id)}`, { method: "DELETE" })
+        .then((r) => {
+          if (!r.ok) throw new Error(`Could not delete: ${r.status}`);
+          clearTimeout(undoTimer.current);
+          setDeleted({ ...t, wasOpen });
+          undoTimer.current = setTimeout(() => setDeleted(null), UNDO_MS);
+        })
+        .catch((e) => (setError(String(e)), refreshThreads()));
+    },
+    deleted,
+    undoDelete: () => {
+      if (!deleted) return;
+      clearTimeout(undoTimer.current);
+      setDeleted(null);
+      fetch(`/api/threads/${encodeURIComponent(deleted.id)}/restore`, { method: "POST" })
+        .then((r) => {
+          if (!r.ok) throw new Error("Too late to undo");
+          // Back to it, unless something new was started meanwhile.
+          if (deleted.wasOpen && !state.turns.length) loop.openThread(deleted.id);
+        })
+        .catch((e) => setError(String(e)))
+        .finally(refreshThreads);
+    },
+
+    isFolded: (id) => folded.has(id),
+    toggleFold: (id) =>
+      setFolded((f) => {
+        const n = new Set(f);
+        if (!n.delete(id)) n.add(id);
+        return n;
+      }),
+
+    isOpen: (path) => open.has(path),
+    toggle: (path) => {
+      if (open.has(path)) {
+        setOpen((o) => {
+          const n = new Set(o);
+          n.delete(path);
+          return n;
+        });
+      } else openPath(path);
+    },
+    draft: (path) => drafts.get(path) ?? "",
+    setDraft: (path, text) => setDrafts((d) => new Map(d).set(path, text)),
+    tableOn: (path) => tables.has(path),
+    toggleTable: (path) =>
+      setTables((t) => {
+        const n = new Set(t);
+        if (!n.delete(path)) n.add(path);
+        return n;
+      }),
+  };
+
+  return <LoopContext.Provider value={loop}>{children}</LoopContext.Provider>;
+}
