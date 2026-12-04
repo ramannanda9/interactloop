@@ -201,9 +201,12 @@ def done(page) -> None:
 
 
 def ask(page, text: str) -> None:
+    turns = page.locator(".turn-wrap").count()
     page.fill("#input", text)
     page.keyboard.press("Enter")
-    page.wait_for_selector(".caret")
+    # The new turn, not the caret: a fast answer can stream and finish before the caret
+    # is ever seen.
+    page.wait_for_function(f"() => document.querySelectorAll('.turn-wrap').length > {turns}")
     done(page)
 
 
