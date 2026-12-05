@@ -810,3 +810,45 @@ def test_a_first_answer_opens_the_top_results_and_drops_repeats(store) -> None: 
     assert has_text == ["https://n2.example", "https://n3.example"]
     assert "SOURCE_NOTES" not in given  # n1 didn't load: its snippet stands, nothing to say
     assert "Never talk about the sources themselves" in answer.calls[0]["system"]
+
+
+def test_the_answer_knows_a_search_step_ran_before_it(store) -> None:  # noqa: F811
+    """With search sources, the answer model has no search tool of its own: it must not say
+    it has no web access (it searched, or chose not to), only what wasn't found."""
+    agent = AgentLLM({"search": []})
+    answer = StreamingLLM(reply("I couldn't find those figures.", {"followups": []}))
+    collect(
+        Conversation(store, _agent(answer, agent, [FakeSource("news")])),
+        run_input(message="Can you check FRED for this?"),
+    )
+    assert "Never say you have no web access" in answer.calls[0]["system"]
+
+    off = StreamingLLM(reply("Here.", {"followups": []}))
+    collect(
+        Conversation(store, _agent(off, AgentLLM(), [FakeSource("news")])),
+        run_input(thread="t2", message="Check FRED?", web=False),
+    )
+    assert "Looking things up" not in off.calls[0]["system"]  # the web is off: it can't
+
+    own = SearchingLLM()  # the model's own search tool: its own rules
+    collect(Conversation(store, HarnessResponder(own)), run_input(thread="t3", message="News?"))
+    assert "Looking things up" not in own.calls[0]["system"]
+
+
+def test_follow_ups_know_what_earlier_citations_meant(store) -> None:  # noqa: F811
+    source = FakeSource("news", {"jobs report": [_r(1), _r(2)]})
+    agent = AgentLLM(
+        {"search": [{"q": "jobs report", "source": "news"}]},
+        {"findings": [{"fact": "Rate fell to 4.0%.", "from": [2]}]},
+        {"search": []},
+    )
+    answer = StreamingLLM(
+        reply("The rate fell to 4.0% [2].", {"followups": []}),
+        reply("It's from that report.", {"followups": []}),
+    )
+    convo = Conversation(store, _agent(answer, agent, [source]))
+    collect(convo, run_input(message="Unemployment rate?"))
+    collect(convo, run_input(message="Where's that from?"))
+    earlier = json.loads(answer.calls[1]["messages"][0]["content"])["CONVERSATION"][0]
+    assert earlier["answered"] == "The rate fell to 4.0% [2]."
+    assert earlier["cited"] == {"2": "Result 2"}

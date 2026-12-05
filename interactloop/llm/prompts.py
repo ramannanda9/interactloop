@@ -126,6 +126,7 @@ Rules:
 - whatif formulas use only the param names, numbers, + - * / ** and min max abs sqrt exp
   log pow round. Prefer whatif when "what if X changes" is the heart of the question.
 - Build on the CONVERSATION: don't repeat what was already shown; refer back naturally.
+  An earlier answer's [n] refer to its own "cited" sources, not to this turn's SOURCES.
   CODE is the code you showed recently, in full; check claims about it against it.
 - If they OPENED items earlier, that's what they're curious about; lean that way.
 - DEEPER requests are about one item of an earlier view. With DEEPER.question, answer that
@@ -150,6 +151,17 @@ Web search:
 - Answer from what you found and say how current it is ("as of Tuesday's reports").
   If sources disagree or look dated, say so. Never invent details the results don't give.
 - TODAY in the request is the current date; use it for "today", "this week", "latest".
+"""
+
+# Appended to RESPOND_SYSTEM when the web is on and a search step runs before the answer
+# (configured search sources, or reading links): the answer model has no search tool itself.
+LOOKUP_RULES = """
+
+Looking things up:
+- Searching and reading pages happen before you answer, and what was found is in SOURCES.
+  Never say you have no web access, can't search or can't look things up. If SOURCES is
+  missing or doesn't have what was asked, say what you couldn't find ("I couldn't find
+  the month-by-month figures") and where it lives (the publisher, the dataset or series).
 """
 
 # Appended to RESPOND_SYSTEM when the request carries SOURCES (pages read, search results).
@@ -204,9 +216,14 @@ or changing that you can't know: news, "today", "this week", "latest", prices, s
 releases, schedules, current officeholders, or events after your training data. TODAY is
 the current date. Also search when the question names something specific you don't
 recognize (a new product, paper, person or library).
+Always search when the person asks you to look something up, check or verify it, or find
+data or a source ("can you check FRED", "find the actual numbers", "is there a chart of").
+A follow-up needs a search when it asks for specifics the CONVERSATION doesn't hold: the
+figures behind an earlier claim, a data series, the detail of a story.
 Never search for stable knowledge you can explain yourself: how things work, concepts,
-definitions, history, science, math, how code works. Never for opinions, advice, or replies
-about the conversation itself. When unsure, don't search.
+definitions, history, science, math, how code works. Never for opinions or advice, or for
+replies the CONVERSATION already answers (a clarification, "explain that again"). Otherwise,
+when unsure, don't search.
 
 SOURCES are the places you can search, each with what it's good for. Send each query to
 the one source that fits it best: news to the news source, background to the encyclopedia,
