@@ -39,6 +39,7 @@ from interactloop.llm.files_agent import FilesAgent
 from interactloop.llm.json_call import LLMOutputError, UsageMeter, complete_json, parse_json_text
 from interactloop.llm.prompts import (
     FOLDER_RULES,
+    LOOKUP_RULES,
     RESPOND_SYSTEM,
     SEARCH_RULES,
     SOURCES_RULES,
@@ -160,6 +161,8 @@ class HarnessResponder:
         searches = list(got.searches)
         payload = {**payload, **got.payload()}
         system = RESPOND_SYSTEM + (SEARCH_RULES if builtin else "")
+        if web and not builtin and not command and (self.fetch or self.searcher is not None):
+            system += LOOKUP_RULES
         system += SOURCES_RULES if numbered else ""
         system += FOLDER_RULES if folder else ""
 

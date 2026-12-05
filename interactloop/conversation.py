@@ -404,6 +404,8 @@ def _summary(answer: dict) -> dict[str, Any]:
         out["showed"] = _outline(answer["view"])
     if answer.get("code"):
         out["code"] = "shown below the text" + (" (a fix)" if answer.get("fixes") else "")
+    if answer.get("sources"):  # what its [n] meant: otherwise they read as made up
+        out["cited"] = {str(src["n"]): src["title"] for src in answer["sources"] if src.get("n")}
     if answer.get("output"):  # a "!" command: follow-ups are usually about its output
         out["output"] = str(answer["output"].get("text") or "")[:MAX_OUTPUT_IN_HISTORY]
     return out
