@@ -233,3 +233,100 @@ def test_diagram_views_validate_kinds_ids_and_edges() -> None:
 def test_diagram_rejections_say_how_to_fix(change, message) -> None:
     with pytest.raises(ViewError, match=message):
         validate_view({**SEQ, **change})
+
+
+# ── trees two levels deep, scatter, share ────────────────────────────────────
+
+
+def _node(label: str, children=None) -> dict:
+    out = {"label": label, "detail": f"About {label}."}
+    if children:
+        out["children"] = children
+    return out
+
+
+def test_a_tree_goes_two_levels_below_its_items_and_no_further() -> None:
+    v = validate_view(
+        {
+            "type": "tree",
+            "root": "Transformer",
+            "items": [
+                _node("Attention", [_node("Heads", [_node("Q K V")])]),
+                _node("Feed-forward", [_node("Experts")]),
+            ],
+        }
+    )
+    assert v["items"][0]["children"][0]["children"] == [_node("Q K V")]
+    # A third level is dropped, not validated: it can't break the answer.
+    deep = {"type": "tree", "items": [_node("a", [_node("b", [_node("c", [_node("d")])])])]}
+    assert "children" not in validate_view(deep)["items"][0]["children"][0]["children"][0]
+    wide = [_node(f"t{i}", [_node(f"c{i}{k}") for k in range(4)]) for i in range(7)]
+    with pytest.raises(ViewError, match="35 nodes; use at most 30"):
+        validate_view({"type": "tree", "items": wide})
+
+
+def test_scatter_points_are_tappable_things_with_two_numbers() -> None:
+    v = validate_view(
+        {
+            "type": "scatter",
+            "x_label": "Parameters",
+            "y_label": "Score",
+            "x_log": True,
+            "trend": True,
+            "groups": ["Open", "Closed"],
+            "points": [
+                {**_node("A"), "x": "7e9", "y": 61, "group": "Open"},
+                {**_node("B"), "x": 7e10, "y": 70.5, "group": "Closed"},
+                {**_node("C"), "x": 4e11, "y": 80, "group": "Open", "junk": 1},
+            ],
+        }
+    )
+    assert v["points"][0] == {**_node("A"), "x": 7000000000, "y": 61, "group": "Open"}
+    assert v["x_log"] is True and "y_log" not in v and v["trend"] is True
+    assert v["groups"] == ["Open", "Closed"]
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"points": [{**ITEM, "x": 1, "y": 1}] * 2}, "at least 3"),
+        ({"points": [{**ITEM, "x": 1, "y": 1}] * 41}, "at most 40"),
+        ({"x_log": True, "points": [{**ITEM, "x": 0, "y": 1}] * 3}, "above 0 on a log axis"),
+        ({"groups": ["a"], "points": [{**ITEM, "x": 1, "y": 1, "group": "b"}] * 3}, "group"),
+        ({"groups": ["a", "b", "c", "d"]}, "at most 3"),
+        ({"points": [{**ITEM, "x": "big", "y": 1}] * 3}, r"points\[0\]\.x must be a number"),
+    ],
+)
+def test_scatter_rejections_say_how_to_fix(change, message) -> None:
+    base = {"type": "scatter", "x_label": "x", "y_label": "y"}
+    base["points"] = [{**ITEM, "x": i, "y": i} for i in range(3)]
+    with pytest.raises(ViewError, match=message):
+        validate_view({**base, **change})
+
+
+def test_share_parts_past_six_fold_into_other_keeping_the_largest() -> None:
+    parts = [{**_node(f"p{i}"), "value": v} for i, v in enumerate([5, 40, 3, 20, 10, 8, 7, 2])]
+    v = validate_view(
+        {
+            "type": "share",
+            "unit": "$B",
+            "bars": [{"label": "FY25", "total": "$95B", "parts": parts}],
+        }
+    )
+    bar = v["bars"][0]
+    assert [p["label"] for p in bar["parts"]] == ["p1", "p3", "p4", "p5", "p6", "Other"]
+    assert bar["parts"][-1]["value"] == 5 + 3 + 2
+    assert bar["parts"][-1]["detail"] == "Together: p0, p2, p7."
+    assert bar["total"] == "$95B" and v["unit"] == "$B"
+
+
+def test_share_without_bars_is_one_whole_and_rejections_say_how_to_fix() -> None:
+    parts = [{**ITEM, "value": 1}, {**ITEM, "value": 3}]
+    assert validate_view({"type": "share", "parts": parts})["bars"][0]["parts"] == parts
+    for change, message in [
+        ({"bars": [{"parts": parts}] * 3}, "1-2 wholes"),
+        ({"bars": [{"parts": parts[:1]}]}, "at least 2"),
+        ({"bars": [{"parts": [{**ITEM, "value": 0}] * 2}]}, "above 0"),
+    ]:
+        with pytest.raises(ViewError, match=message):
+            validate_view({"type": "share", **change})

@@ -86,12 +86,24 @@ Views (pick the one that matches the SHAPE of the answer):
             {{"type":"timeline","items":[{{"when":"1928","label":"...","detail":"..."}}]}}
 - compare   A vs B (vs C), along a few dimensions
             {{"type":"compare","columns":["A","B"],"rows":[{{"label":"dimension","cells":["A's","B's"],"detail":"why it matters"}}]}}
-- tree      parts of a whole, or kinds of a thing (children optional, one level)
-            {{"type":"tree","root":"...","items":[{{"label":"...","detail":"...","children":[{{"label":"...","detail":"..."}}]}}]}}
+- tree      parts of a whole, or kinds of a thing; children optional, up to two levels
+            below the items, 30 nodes in all. A broad tree is drawn as a map around the root.
+            {{"type":"tree","root":"...","items":[{{"label":"...","detail":"...","children":[{{"label":"...","detail":"...","children":[...]}}]}}]}}
 - chart     numbers: a trend (line, numeric x) or amounts by category (bar, text x)
             {{"type":"chart","kind":"line","x_label":"...","y_label":"...",
               "series":[{{"name":"...","points":[[x,y],...]}}],
               "notes":[{{"x":<an x value>,"label":"...","detail":"what happens here"}}]}}
+- scatter   how two numbers relate across things: "do bigger X have more Y?". Each point is
+            a named thing (3-40), optionally in up to 3 groups; x_log/y_log for ranges that
+            span powers of ten; "trend": true only if there really is one.
+            {{"type":"scatter","x_label":"Parameters","y_label":"Score","x_log":true,"trend":true,
+              "groups":["Open","Closed"],
+              "points":[{{"label":"Model A","detail":"why it sits here","x":7e9,"y":61,"group":"Open"}}]}}
+- share     how a whole splits into parts: a budget, a mix, market share. Values in any one
+            unit (they become shares); up to 6 parts per bar (smaller ones fold into "Other");
+            two bars compare two wholes (2000 vs 2025). Never use a chart for this.
+            {{"type":"share","unit":"$B","bars":[{{"label":"FY2025","total":"$6.8T",
+              "parts":[{{"label":"Social Security","detail":"...","value":1460}}]}}]}}
 - whatif    cause and effect someone can play with: sliders feed a formula
             {{"type":"whatif","params":[{{"name":"rate","label":"Interest rate","min":0,"max":15,"step":0.5,"value":5,"unit":"%"}}],
               "formula":"1000 * (1 + rate/100) ** years","output":{{"label":"Balance","unit":"$"}},

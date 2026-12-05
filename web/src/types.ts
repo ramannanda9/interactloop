@@ -11,7 +11,7 @@ export interface Item {
 export interface Steps { type: "steps"; title?: string; items: Item[] }
 export interface Cards { type: "cards"; title?: string; items: Item[] }
 export interface Timeline { type: "timeline"; title?: string; items: (Item & { when: string })[] }
-export interface TreeItem extends Item { children?: Item[] }
+export interface TreeItem extends Item { children?: TreeItem[] }
 export interface Tree { type: "tree"; title?: string; root?: string; items: TreeItem[] }
 export interface Compare {
   type: "compare";
@@ -29,6 +29,25 @@ export interface Chart {
   y_label: string;
   series: Series[];
   notes?: (Item & { x: X })[];
+}
+export interface ScatterPoint extends Item { x: number; y: number; group?: string }
+export interface Scatter {
+  type: "scatter";
+  title?: string;
+  x_label: string;
+  y_label: string;
+  x_log?: boolean;
+  y_log?: boolean;
+  groups?: string[];
+  trend?: boolean;
+  points: ScatterPoint[];
+}
+export interface SharePart extends Item { value: number }
+export interface Share {
+  type: "share";
+  title?: string;
+  unit?: string;
+  bars: { label: string; total?: string; parts: SharePart[] }[];
 }
 export interface Param {
   name: string;
@@ -60,7 +79,7 @@ export interface Diagram {
   edges: DiagramEdge[];
 }
 
-export type View = Steps | Cards | Timeline | Tree | Compare | Chart | WhatIf | Diagram;
+export type View = Steps | Cards | Timeline | Tree | Compare | Chart | Scatter | Share | WhatIf | Diagram;
 
 /**
  * A turn, or an answer stored under an item. `pending` while it streams. The view is

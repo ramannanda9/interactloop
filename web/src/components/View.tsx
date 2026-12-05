@@ -3,6 +3,8 @@ import { Cards, Steps, Timeline } from "../views/Lists";
 import { Compare } from "../views/Compare";
 import { Tree } from "../views/Tree";
 import { Chart } from "../views/Chart";
+import { Scatter } from "../views/Scatter";
+import { Share } from "../views/Share";
 import { WhatIf } from "../views/WhatIf";
 import { Diagram } from "../views/Diagram";
 
@@ -27,6 +29,10 @@ function Body({ view, path }: { view: ViewT; path: string }) {
       return <Tree view={view} path={path} />;
     case "chart":
       return <Chart view={view} path={path} />;
+    case "scatter":
+      return <Scatter view={view} path={path} />;
+    case "share":
+      return <Share view={view} path={path} />;
     case "whatif":
       return <WhatIf view={view} path={path} />;
     case "diagram":

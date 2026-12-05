@@ -6,7 +6,7 @@ import type { Chart as ChartT, Series, X } from "../types";
 
 // Categorical slots 1-3 of the validated palette (light/dark set in CSS). The server caps
 // series at 3, the count these slots stay distinguishable at for every pair.
-const SERIES = ["var(--series-1)", "var(--series-2)", "var(--series-3)"];
+export const SERIES = ["var(--series-1)", "var(--series-2)", "var(--series-3)"];
 const H = 250;
 
 export function Chart({ view, path }: { view: ChartT; path: string }) {
@@ -51,7 +51,7 @@ export function Chart({ view, path }: { view: ChartT; path: string }) {
   );
 }
 
-function useWidth() {
+export function useWidth() {
   const ref = useRef<HTMLDivElement>(null);
   const [w, setW] = useState(640);
   useEffect(() => {
