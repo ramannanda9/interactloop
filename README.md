@@ -41,13 +41,11 @@ Nothing leaves your machine for this unless one of these applies:
 - **Going deeper reads the articles.** A first answer works from search results (headlines
   and snippets), so it stays quick. "Go deeper" on an item opens the pages that item cites
   (two at most) and answers from their full text.
-- **Questions about data follow links.** "Chart payrolls from FRED", "what does the release
-  table say": with configured sources, a research agent searches, reads the best result and
-  follows its links (a "View all" table, a CSV download) to the actual numbers, then the
-  answer charts them. It opens only links it was shown (in results, on pages it read, or in
-  your question), never this machine or your local network, at most 4 pages. A table keeps
-  its header and newest rows. Slower than a plain answer (often 30-60s), so only questions
-  that need it take this path.
+- **Questions about data follow links.** "Chart payrolls from FRED", "fetch the data and
+  plot it": the lookup agent searches, reads the best result and follows its links (a "View
+  all" table, a CSV download) to the actual numbers, then the answer charts them. It opens
+  only links it was shown (in results, on pages it read, or in your question), never this
+  machine or your local network, at most 4 pages. A table keeps its header and newest rows.
 - **A browser, if you want one,** reads pages that JavaScript builds (dashboards, app-like
   sites), which a plain download sees almost empty. It's only used when a download comes back
   nearly empty, and only navigates and reads (no clicks, typing or downloads):
@@ -58,10 +56,14 @@ Nothing leaves your machine for this unless one of these applies:
   ```
 - **The model's own search** is used when it has one: Anthropic models (`anthropic`,
   `claude-code`) with agent-harness 0.15 or later. Billed by Anthropic per search.
-- **Search sources you configure** are used by any other model. One small call decides
-  whether a question needs a search and what to search for; the results are numbered for
-  the answer, and only numbers that match a real result are kept, so links are never
-  invented. A source that fails or times out is reported to the model, not to you as an error.
+- **Search sources you configure** are used by any other model, through a lookup agent (an
+  agent-harness agent, on a small model when there is one) with two tools: `search` (your
+  sources; MCP servers connect through the harness's MCP client) and `read` (a page and its
+  links). It decides for itself whether a question needs the web: most don't, and are
+  answered after one quick step. What it read is numbered for the answer, and only numbers
+  that match a real source are kept, so links are never invented. A source that fails is
+  reported to the model, not to you as an error; if the lookup itself fails, the answer
+  says so.
 
 With no config file, there are no search sources: only pasted links and the model's own
 search. Add sources in `~/.interactloop/config.toml`:

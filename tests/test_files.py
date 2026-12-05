@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
 import subprocess
 from pathlib import Path
@@ -25,13 +24,7 @@ from tests.test_loop import (
     run_input,
     store,  # noqa: F401 — fixture
 )
-from tests.test_search import AgentLLM, FakeSource, _r
-
-# The files agent runs on agent-harness (>= 0.15, for the approver hook). CI installs only
-# the dev extra until that release is on PyPI; these tests run wherever the harness is.
-needs_harness = pytest.mark.skipif(
-    importlib.util.find_spec("harness") is None, reason="agent-harness not installed"
-)
+from tests.test_search import FakeSource, ReactLLM, _r, act, acts, finish, needs_harness
 
 
 def _project(root: Path, git: bool = False) -> Path:
@@ -114,38 +107,6 @@ def test_home_and_root_are_never_the_default(tmp_path, monkeypatch) -> None:
 
 
 # ── the files agent (an agent-harness ReAct agent) ────────────────────────────
-
-
-class ReactLLM:
-    """The files agent's model: one queued ReAct step per call; records what it saw."""
-
-    def __init__(self, *steps) -> None:
-        self.steps = [s if isinstance(s, str) else json.dumps(s) for s in steps]
-        self.calls: list[list[dict]] = []
-        self.last_usage = {"tokens_in": 100, "tokens_out": 20}
-
-    async def complete(self, system, messages, **kwargs):
-        self.calls.append(messages)
-        return {"text": self.steps.pop(0)}
-
-    def task(self, call: int = 0) -> dict:
-        return json.loads(next(m for m in self.calls[call] if m["role"] == "user")["content"])
-
-    def seen(self, call: int) -> str:
-        """Everything after the task in that call: the observations so far."""
-        return "\n".join(str(m["content"]) for m in self.calls[call][1:])
-
-
-def act(tool: str, **args) -> dict:
-    return {"thought": "look", "action": tool, "args": args}
-
-
-def acts(*pairs) -> dict:
-    return {"thought": "look", "actions": [{"tool": t, "args": a} for t, a in pairs]}
-
-
-def finish(answer: str) -> dict:
-    return {"thought": "done", "action": "finish", "answer": answer, "confidence": 0.9}
 
 
 def _responder(answer, agent, root, **kw) -> HarnessResponder:
@@ -373,21 +334,20 @@ def test_no_suggested_commands_without_a_folder(store) -> None:  # noqa: F811
 
 def test_gathered_then_shifts_the_second_ones_numbers() -> None:
     a = Gathered(sources=[{"url": "a"}], searches=["x"], folder_notes="n")
-    b = Gathered(sources=[{"url": "b"}, {"url": "c"}], findings=[{"fact": "f", "from": [2]}])
+    b = Gathered(sources=[{"url": "b"}, {"url": "c"}], research_notes="From [2], not [1].")
     both = a.then(b)
     assert [s["url"] for s in both.sources] == ["a", "b", "c"]
-    assert both.findings == [{"fact": "f", "from": [3]}]
-    assert both.folder_notes == "n"
-    assert a.then(Gathered()).findings is None
+    assert both.research_notes == "From [3], not [2]."
+    assert both.folder_notes == "n" and both.searches == ["x"]
 
 
 @needs_harness
 def test_files_then_web_sources_are_numbered_in_order(store, tmp_path) -> None:  # noqa: F811
     source = FakeSource("news", {"auth library cve": [_r(1)]})
     files_llm = ReactLLM(act("read", path="README.md"), finish("README read [1]"))
-    search_llm = AgentLLM(
-        {"search": [{"q": "auth library cve", "source": "news"}]},
-        {"findings": [{"fact": "A CVE was filed.", "from": [1]}]},  # web's own numbering
+    search_llm = ReactLLM(
+        act("search", query="auth library cve", source="news"),
+        finish("A CVE was filed [1]."),  # the web's own numbering
     )
     answer = StreamingLLM(reply("The app [1]; the CVE [2].", {"followups": []}))
     cfg = SearchConfig()
@@ -403,7 +363,7 @@ def test_files_then_web_sources_are_numbered_in_order(store, tmp_path) -> None: 
     sent = json.loads(answer.calls[0]["messages"][0]["content"])
     assert [s["n"] for s in sent["SOURCES"]] == [1, 2]
     assert sent["SOURCES"][0]["content"].startswith("# demo")  # code is never digested away
-    assert sent["FINDINGS"] == [{"fact": "A CVE was filed.", "from": [2]}]
+    assert sent["RESEARCH_NOTES"] == "A CVE was filed [2]."
 
 
 def test_startup_line_names_the_folder(tmp_path) -> None:

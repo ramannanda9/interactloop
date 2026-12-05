@@ -1,12 +1,13 @@
-"""The research agent: finds things that sit a link or two past a search result.
+"""The lookup agent: decides what a question needs from the web, and gets it.
 
-The search agent's fixed pipeline (plan, search, open the top pages, digest) suits most
-questions. Some need what a person would do: open a result, see the "View all data" or
-"Download CSV" link, follow it. This is an agent-harness `BaseAgent` (the ReAct loop:
-think, act, observe) with two tools:
+An agent-harness `BaseAgent` (the ReAct loop: think, act, observe) with two harness tools:
 
-- search: the configured sources, within the same search budget;
+- search: the configured sources (MCP servers through the harness's MCP client, or the
+  built-in keyless ones), within the search budget, results cached;
 - read: a page's text and the links on it. Tables keep their header and newest rows.
+
+It does what a person would: search, open a result, see the "View all data" or "Download
+CSV" link, follow it. A question that needs nothing from the web is finished in one step.
 
 It only opens links it has seen: in search results, on pages it read, or in the question.
 So it can't be talked into a made-up address, and `check_public` keeps it off this machine
@@ -200,8 +201,9 @@ class ResearchAgent:
         self.meter = meter or UsageMeter()
 
     async def run(self, brief: dict[str, Any], trail: Trail) -> AsyncIterator[tuple[str, Any]]:
-        """Yields ("status", text)* as it goes, then one ("done", notes): its own summary
-        of what it found. Everything it found is in `trail`."""
+        """Yields ("status", text)* as it goes, then one ("done", {"notes", "ok"}): its own
+        summary of what it found, and whether it finished (not: it failed, or ran out of
+        steps or time). Everything it found is in `trail`."""
         agent = self._agent(trail)
         queue: asyncio.Queue = asyncio.Queue()
 
@@ -215,7 +217,7 @@ class ResearchAgent:
                 queue.put_nowait(None)
 
         task = asyncio.create_task(pump())  # so Stop (closing this generator) cancels it
-        notes, said = "", ""
+        notes, said, ok = "", "", False
         try:
             while (event := await queue.get()) is not None:
                 kind = getattr(event.type, "value", event.type)
@@ -228,12 +230,13 @@ class ResearchAgent:
                         said = saying
                 elif kind == "task_done":
                     notes = str(event.payload.get("answer") or "").strip()
+                    ok = True
         finally:
             if not task.done():
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
-        yield "done", notes[:1500]
+        yield "done", {"notes": notes[:1500], "ok": ok}
 
     def _agent(self, trail: Trail) -> Any:
         from agents.base import AgentConfig, BaseAgent

@@ -1,4 +1,4 @@
-"""Reading pages for data, and the research agent that follows links to it."""
+"""Reading pages for data, and the lookup agent following links to it."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ from interactloop.search import (
     table_tail,
 )
 from interactloop.settings import ConfigError, SearchConfig, parse_search
-from tests.test_files import ReactLLM, act, finish, needs_harness
 from tests.test_loop import (
     StreamingLLM,
     collect,
@@ -30,7 +29,7 @@ from tests.test_loop import (
     run_input,
     store,  # noqa: F401 — fixture
 )
-from tests.test_search import FakeFetch, FakeSource
+from tests.test_search import FakeFetch, FakeSource, ReactLLM, act, finish, needs_harness
 
 # ── the reader ────────────────────────────────────────────────────────────────
 
@@ -155,7 +154,7 @@ def test_the_browser_is_configured_like_a_source() -> None:
         parse_search({"browser": {"command": "x"}})
 
 
-# ── the research agent ────────────────────────────────────────────────────────
+# ── the lookup agent ────────────────────────────────────────────────────────
 
 SERIES_PAGE = """<html><head><title>Payrolls (PAYEMS)</title></head><body>
 <p>All employees, total nonfarm. Latest: Nov 2026: 159,209.</p>
@@ -190,18 +189,13 @@ def _research(agent_llm, answer, fetch, **kw):
     )
 
 
-PLAN_EXPLORE = {"search": [{"q": "payrolls data", "source": "news"}], "explore": True}
-
-
 @needs_harness
 def test_data_questions_follow_links_to_the_numbers(store) -> None:  # noqa: F811
     agent = ReactLLM(
-        PLAN_EXPLORE,
         act("search", query="payrolls data", source="news"),
         act("read", url="https://n1.example"),
         act("read", url="https://n1.example/data/PAYEMS.csv"),
         finish("Payrolls were 159,209K in Nov 2026, down 6K from Oct [2]."),
-        {"findings": [{"fact": "Nov 2026: 159,209", "from": [2]}]},
     )
     answer = StreamingLLM(reply("Down 6K in November [2].", {"followups": []}))
     fetch = _pages()
@@ -214,11 +208,10 @@ def test_data_questions_follow_links_to_the_numbers(store) -> None:  # noqa: F81
     assert statuses == [
         "Searching news for “payrolls data”…",
         "Reading n1.example…",  # the page, then its CSV: one status for the same host
-        "Reading 2 results…",
     ]
-    seen = agent.seen(3)  # what the agent saw before its third step: the page and its links
+    seen = agent.seen(2)  # what the agent saw before its third step: the page and its links
     assert "Download CSV  https://n1.example/data/PAYEMS.csv" in seen
-    assert "(a table: header and newest rows)" in agent.seen(4)
+    assert "(a table: header and newest rows)" in agent.seen(3)
 
     given = json.loads(answer.calls[0]["messages"][0]["content"])
     assert given["RESEARCH_NOTES"].startswith("Payrolls were 159,209K")
@@ -236,11 +229,9 @@ def test_data_questions_follow_links_to_the_numbers(store) -> None:  # noqa: F81
 @needs_harness
 def test_it_only_opens_links_it_was_shown(store) -> None:  # noqa: F811
     agent = ReactLLM(
-        PLAN_EXPLORE,
         act("read", url="https://n1.example/data/PAYEMS.csv"),  # not seen yet: refused
         act("read", url="http://127.0.0.1:8765/api/threads"),  # never
         finish("Couldn't get it."),
-        {"findings": []},
     )
     fetch = _pages()
     collect(
@@ -248,8 +239,8 @@ def test_it_only_opens_links_it_was_shown(store) -> None:  # noqa: F811
         run_input(message="Get the payroll series"),
     )
     assert fetch.urls == []
+    assert "not opened: only links from search results" in agent.seen(1)
     assert "not opened: only links from search results" in agent.seen(2)
-    assert "not opened: only links from search results" in agent.seen(3)
 
 
 class FakeBrowser:
@@ -272,11 +263,9 @@ def test_a_page_built_by_javascript_is_read_in_the_browser(store) -> None:  # no
     )
     browser = FakeBrowser()
     agent = ReactLLM(
-        PLAN_EXPLORE,
         act("search", query="payrolls data", source="news"),
         act("read", url="https://n1.example"),
         finish("The dashboard says Nov 2026: 159,209 [1]."),
-        {"findings": []},
     )
     answer = StreamingLLM(reply("159,209 [1].", {"followups": []}))
     collect(
@@ -284,20 +273,5 @@ def test_a_page_built_by_javascript_is_read_in_the_browser(store) -> None:  # no
         run_input(message="Latest payrolls from the dashboard"),
     )
     assert fetch.urls == ["https://n1.example"] and browser.urls == ["https://n1.example"]
-    assert "Nov 2026: 159,209" in agent.seen(3)
-    assert "Export CSV  https://app.example/export.csv" in agent.seen(3)
-
-
-def test_without_explore_the_quick_pipeline_runs(store) -> None:  # noqa: F811
-    from tests.test_search import AgentLLM
-
-    agent = AgentLLM(
-        {"search": [{"q": "payrolls data", "source": "news"}]},  # no "explore"
-        {"findings": [{"fact": "Latest 159,209.", "from": [1]}]},
-    )
-    answer = StreamingLLM(reply("159,209 [1].", {"followups": []}))
-    collect(
-        Conversation(store, _research(agent, answer, _pages())),
-        run_input(message="Payrolls?"),
-    )
-    assert "RESEARCH_NOTES" not in json.loads(answer.calls[0]["messages"][0]["content"])
+    assert "Nov 2026: 159,209" in agent.seen(2)
+    assert "Export CSV  https://app.example/export.csv" in agent.seen(2)

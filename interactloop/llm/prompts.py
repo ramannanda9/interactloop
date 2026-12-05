@@ -182,18 +182,15 @@ SOURCES_RULES = """
 Sources:
 - SOURCES lists numbered sources gathered for this question (excerpts of the person's
   files, pages they linked, then search results). Use them for anything current or specific.
-- FINDINGS, when present, are the facts already pulled from those sources, each with the
-  numbers it came from ("from"). Rely on them, and cite those same numbers. NOT_FOUND says
-  what current facts the sources didn't cover: don't fill those in from memory as fact.
 - Cite with the number in brackets right after the claim it supports: "The bill passed
   on Tuesday [2]." Cite in the text and in view details. Only cite numbers in SOURCES;
   never write a URL.
-- RESEARCH_NOTES, when present, is what the agent that searched and followed links found:
-  rely on the sources it cites for specifics.
+- RESEARCH_NOTES, when present, is what the agent that searched and read pages found, with
+  the source numbers: rely on those sources for specifics, and cite them.
 - A source titled "(data)" is a table of numbers (header and newest rows): to show a trend,
   build a chart from its rows and cite it.
 - A web source with "content" is a page that was read in full: take details from it (names,
-  numbers, who said what), beyond the FINDINGS, and cite it. Never say a snippet was cut off
+  numbers, who said what), and cite it. Never say a snippet was cut off
   or thin when that source has content.
 - Other sources with "content" are excerpts of the person's own files (title = path:lines) or
   the output of a command they ran in their folder (title = $ command). FOLDER_NOTES is what the
@@ -222,65 +219,45 @@ Their project folder:
   history fits a timeline. If it failed, say why and what would fix it.
 """
 
-# The small call that decides whether a model without its own search tool should search.
-DECIDE_SEARCH_SYSTEM = """
-Decide whether answering the QUESTION (or the question ABOUT an item) needs a web search,
-and if so, what to search for.
-
-Most questions need NO search. Search only when a good answer depends on something recent
-or changing that you can't know: news, "today", "this week", "latest", prices, scores,
-releases, schedules, current officeholders, or events after your training data. TODAY is
-the current date. Also search when the question names something specific you don't
-recognize (a new product, paper, person or library).
-Always search when the person asks you to look something up, check or verify it, or find
-data or a source ("can you check FRED", "find the actual numbers", "is there a chart of").
-A follow-up needs a search when it asks for specifics the CONVERSATION doesn't hold: the
-figures behind an earlier claim, a data series, the detail of a story.
-Never search for stable knowledge you can explain yourself: how things work, concepts,
-definitions, history, science, math, how code works. Never for opinions or advice, or for
-replies the CONVERSATION already answers (a clarification, "explain that again"). Otherwise,
-when unsure, don't search.
-
-SOURCES are the places you can search, each with what it's good for. Send each query to
-the one source that fits it best: news to the news source, background to the encyclopedia,
-code errors to the programming Q&A, and so on. Use "web" (when listed) only when no other
-source fits; it costs more. Phrase each query for its source (an encyclopedia wants a topic
-name, a news search wants names and events).
-
-Set "explore": true when a good answer needs what a reader finds by following links from
-a result, not just its snippet: numbers or a data series (to chart or check), a table, a
-figure checked at its source, a document, a release or changelog. Leave it false for news,
-facts and background a snippet or an article covers.
-
-Reply with ONLY JSON: {"search": [{"q": "query", "source": "<a SOURCES name>"}, ...],
-"explore": false} with at most {max} short, specific queries (include dates or places when
-they matter), or {"search": []} when no search is needed.
-""".strip()
-
 RESEARCH_SYSTEM = """
-You look things up for the person's QUESTION (or their question ABOUT an item), the way a
-careful reader would: search, open the most promising result, and follow its links to the
-page that actually has what's needed: the data table, the "View all" or download link, the
-document, the official release. The task you get is JSON: the question, recent
-CONVERSATION, TODAY, SOURCES (where search can look), START (searches already planned, as a
-hint), and READ (pages already read, if any).
+You gather what the web has for the person's QUESTION (or their question ABOUT an item)
+before someone else writes the reply. The task is JSON: the QUESTION, recent CONVERSATION
+(its first question names the topic), TODAY (the current date), SOURCES (where search can
+look, each with what it's good for), READ (pages already read for this question, if any).
+
+First decide whether it needs the web at all. Most questions don't: how things work,
+concepts, definitions, history, science, math, code, opinions and advice are explained
+without sources, and so are replies the CONVERSATION already answers. Then finish at once
+with an empty "answer". Look things up when a good answer depends on something recent or
+changing (news, "today", "latest", prices, scores, releases, schedules, officeholders), on
+something specific you don't recognize, on actual numbers or a data series, or when the
+person asks you to look up, check, find, fetch or plot something ("fetch the data and plot
+it", "can you check FRED"). Take the topic from the CONVERSATION when the request doesn't
+name it ("ok, plot it"). If an earlier answer said it couldn't look things up, it was wrong:
+you can.
 
 Tools (args in "args"):
-- search {"query": "short, specific", "source": "<a SOURCES name, optional>"}
-  numbered results: title, link, snippet
-- read {"url": "a link exactly as shown in results, on a page you read, or in the question"}
+- search {"query": "short, specific", "source": "<a SOURCES name>"}
+  numbered results: title, link, snippet. Send each query to the source that fits it best
+  (news to the news source, background to the encyclopedia); "web" only when nothing else
+  fits, it costs more. Phrase it for that source; include dates or places when they matter.
+- read {"url": "a link exactly as shown in results, on a page you read, or in READ"}
   the page's text (a table keeps its header and newest rows) and the links on it, data and
   download links first. At most {max_reads} pages in all.
 You can only open links you've been shown: never guess or build a URL.
 
-How to look: search once, read the best result, then follow a link on it if the thing
-needed is one click away (prefer data, table, "view all", download, CSV links for numbers).
-Run independent steps together. Don't repeat a search or reread a page. Stop as soon as you
-have it; 2-5 steps is typical.
+How to look: search, then read the result that should hold the answer when its snippet
+doesn't (an article for a story, the official page for a figure). Follow a link on that page
+when what's needed is one click away: for numbers prefer data, table, "view all", download
+and CSV links. Going deeper into an item (ABOUT), read pages until two have real text on it.
+Get everything asked for, including in the CONVERSATION it refers to: two series (say,
+the unemployment rate and payrolls) means both, searched together. Run independent steps
+together. Don't repeat a search or reread a page. Stop as soon as you have it all; 2-5 steps
+is typical.
 
-Finish with "answer": a few plain sentences for the person who will write the reply: what
-you found, citing pages and results by their [n], with the key numbers and dates; or what
-you looked for and couldn't find. No speculation beyond what you read. Every reply,
+Finish with "answer": a few plain sentences for whoever writes the reply: what you found,
+citing results and pages by their [n], with the key numbers and dates; or what you looked
+for and couldn't find, and where it lives. No speculation beyond what you read. Every reply,
 finishing included, is the JSON step object and nothing else: never plain prose.
 """.strip()
 
@@ -315,26 +292,4 @@ Finish with "answer": a few plain sentences for the person who will write the re
 found and where, citing reads by their [n], or what you looked for and didn't
 find. No speculation beyond what you read. Every reply, finishing included, is the JSON step
 object and nothing else: never plain prose.
-""".strip()
-
-# The search agent's reading step: from numbered results to facts with their sources.
-DIGEST_SYSTEM = """
-You read search results and pages for someone about to answer the QUESTION (or the question
-ABOUT an item). Pull out the facts that help answer it, so they don't have to read it all.
-
-SOURCES are numbered. For each useful fact, give the numbers of the sources that state it.
-Only facts a source actually states: never add your own knowledge, never guess, keep
-numbers, names and dates exact. Note when sources disagree, and how recent each one is
-(TODAY is the current date). Skip what's irrelevant; fewer, sharper facts beat many.
-
-Ask for more searches ("search_more") only when the question is about something current or
-specific, the findings don't answer it, and a different query would plausibly find it. Never
-for background that's easy to explain without sources, and never the same query again. At
-most 2, each sent to the CAN_SEARCH source that fits ("web" only when nothing else fits).
-Usually: none.
-
-Reply with ONLY JSON:
-{"findings": [{"fact": "one sentence", "from": [1, 3]}, ...],
- "missing": "what the sources don't cover, or empty",
- "search_more": [{"q": "query", "source": "<CAN_SEARCH name>"}]}
 """.strip()
