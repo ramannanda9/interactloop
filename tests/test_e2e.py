@@ -72,6 +72,56 @@ FLOW = {
     ],
     "edges": [{"from": "start", "to": "end", "label": "look up"}],
 }
+
+
+def _n(label, children=None):
+    return {
+        "label": label,
+        "detail": f"About {label}.",
+        **({"children": children} if children else {}),
+    }
+
+
+MAP = {
+    "type": "tree",
+    "root": "Transformer",
+    "items": [
+        _n("Attention", [_n("Q, K, V"), _n("Multi-head")]),
+        _n("Feed-forward", [_n("Mixture of experts")]),
+        _n("Embeddings", [_n("Tokens"), _n("Position (RoPE)")]),
+        _n("Normalization"),
+    ],
+}
+SCATTER = {
+    "type": "scatter",
+    "x_label": "Parameters",
+    "y_label": "Score",
+    "x_log": True,
+    "trend": True,
+    "points": [
+        {**_n("Tiny"), "x": 1e9, "y": 48},
+        {**_n("Small"), "x": 8e9, "y": 61},
+        {**_n("Mid"), "x": 7e10, "y": 72},
+        {**_n("Large"), "x": 4e11, "y": 84},
+    ],
+}
+SHARE = {
+    "type": "share",
+    "unit": "$B",
+    "bars": [
+        {
+            "label": "FY2025",
+            "total": "$6.8T",
+            "parts": [
+                {**_n("Social Security"), "value": 1460},
+                {**_n("Medicare"), "value": 980},
+                {**_n("Defense"), "value": 900},
+                {**_n("Interest"), "value": 880},
+                {**_n("Other"), "value": 2580},
+            ],
+        }
+    ],
+}
 CARDS = {"type": "cards", "items": [{"label": "B cells", "detail": "Make antibodies."}]}
 
 
@@ -105,7 +155,7 @@ class FakeLLM:
                 await asyncio.sleep(0.005)
                 yield text[i : i + 12]
             return
-        if "deeper" in payload:
+        if "DEEPER" in payload:
             asked = payload["DEEPER"].get("question")
             say = f"About {payload['DEEPER']['item']}: " + (asked or "one level deeper") + "."
             view, follow = CARDS, ["Nested follow-up?"]
@@ -124,6 +174,12 @@ class FakeLLM:
             say, view, follow = "Requests hit the cache first.", FLOW, []
         elif "temperature" in q:
             say, view, follow = "It warmed about a degree.", CHART, []
+        elif "transformer" in q:
+            say, view, follow = "A stack of blocks.", MAP, []
+        elif "bigger models" in q:
+            say, view, follow = "Mostly, yes.", SCATTER, []
+        elif "budget" in q:
+            say, view, follow = "Mostly benefits.", SHARE, []
         elif "invest" in q:
             say, view, follow = "Drag the rate.", WHATIF, []
         else:
@@ -593,3 +649,62 @@ def test_folder_off_means_no_files_and_no_commands(files_page) -> None:
     page.fill("#input", "! ls")
     page.keyboard.press("Enter")
     page.get_by_text("off for this conversation").wait_for()
+
+
+# ── shapes: a tree as a map, scatter, share ──────────────────────────────────
+
+
+def test_a_broad_tree_is_a_map_whose_nodes_open_in_place(page) -> None:
+    ask(page, "How does a transformer work?")
+    view = page.locator(".turn-wrap").last.locator(".view")
+    nodes = view.locator(".mindmap .node")
+    assert nodes.count() == 1 + 4 + 5  # the root, its items, their children
+    assert view.locator(".rootnode text").text_content() == "Transformer"
+    moe = view.locator('.mindmap .node[aria-label="Mixture of experts"]')
+    moe.click()
+    assert moe.get_attribute("aria-expanded") == "true"
+    opened = view.locator(".mapopen .item.open")
+    assert opened.locator(".detail").inner_text() == "About Mixture of experts."
+    opened.get_by_role("button", name="Go deeper").click()
+    opened.locator(".more .say").filter(has_text="About Mixture of experts").wait_for()
+    done(page)
+    path = opened.get_attribute("data-path")
+    assert path.endswith("/view/items/1/children/0")
+    view.get_by_role("button", name="List").click()  # the same tree as a list
+    assert view.locator(".mindmap").count() == 0
+    assert view.locator("ul.tree ul.tree > li > .item").count() == 5
+
+
+def test_scatter_points_show_values_and_open_on_tap(page) -> None:
+    ask(page, "Do bigger models score better?")
+    view = page.locator(".turn-wrap").last.locator(".view")
+    assert view.locator("circle.dot").count() == 4
+    assert view.locator("line.trend").count() == 1
+    assert "Parameters (log)" in view.locator("svg").text_content()
+    box = view.locator("circle.dot").nth(2).bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    tip = view.locator(".tip")
+    assert tip.locator("b").inner_text() == "Mid"
+    page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    item = view.locator(".notes .item.open")
+    assert item.locator(".lbl").inner_text() == "Mid"
+    assert item.get_attribute("data-path").endswith("/view/points/2")
+    view.get_by_role("button", name="Show as table").click()
+    assert view.locator("table.data tbody tr").count() == 4
+
+
+def test_share_segments_show_their_part_and_open_on_tap(page) -> None:
+    ask(page, "Where does the federal budget go?")
+    view = page.locator(".turn-wrap").last.locator(".view")
+    segs = view.locator(".seg")
+    assert segs.count() == 5
+    assert segs.first.locator(".name").inner_text() == "Social Security"
+    assert segs.first.locator(".pct").inner_text() == "21%"
+    assert view.locator(".sharehead").inner_text().split() == ["FY2025", "$6.8T"]
+    widths = [segs.nth(i).bounding_box()["width"] for i in range(5)]
+    assert widths[4] > widths[0] > widths[3]  # sized by share
+    segs.nth(1).click()
+    item = view.locator(".notes .item.open")
+    assert item.locator(".lbl").inner_text() == "Medicare"
+    assert item.locator(".num").inner_text() == "14%"
+    assert item.get_attribute("data-path").endswith("/view/bars/0/parts/1")

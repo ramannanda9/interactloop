@@ -53,9 +53,9 @@ MAX_CODE_CONTEXT = 8000  # characters of earlier code per request
 
 # A tappable item: one of the lists a view is made of, at any nesting depth.
 _ITEM_PATH = re.compile(
-    r"^/turns/\d+(?:/view|/(?:more|items|rows|children|notes|nodes|edges)/\d+)*$"
+    r"^/turns/\d+(?:/view|/(?:more|items|rows|children|notes|nodes|edges|points|bars|parts)/\d+)*$"
 )
-_ITEM_LISTS = {"items", "rows", "children", "notes", "nodes", "edges"}
+_ITEM_LISTS = {"items", "rows", "children", "notes", "nodes", "edges", "points", "parts"}
 
 
 class Responder(Protocol):
@@ -462,9 +462,13 @@ def _outline(view: dict) -> dict[str, Any]:
     out: dict[str, Any] = {"type": view["type"]}
     if view.get("title"):
         out["title"] = view["title"]
-    for key in ("items", "rows", "notes"):
+    for key in ("items", "rows", "notes", "points"):
         if view.get(key):
             out[key] = [it["label"] for it in view[key]]
+    if view["type"] == "share":
+        out["bars"] = [
+            {"label": b["label"], "parts": [p["label"] for p in b["parts"]]} for b in view["bars"]
+        ]
     if view["type"] == "compare":
         out["columns"] = view["columns"]
     if view["type"] == "chart":

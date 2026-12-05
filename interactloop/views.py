@@ -4,7 +4,8 @@ The model picks a view type and fills its data; it never invents layout. Every v
 normalized here (unknown keys dropped, text trimmed) or rejected with a message the
 model can act on when it retries. The client renders exactly these shapes.
 
-Tappable things (steps, events, rows, parts, cards, chart notes) all share one shape:
+Tappable things (steps, events, rows, parts, cards, chart notes, scatter points, the
+parts of a share) all share one shape:
 {"label": short, "detail": 1-2 sentences}. Tapping shows the detail; "go deeper" asks
 for a nested answer that is stored in the item's "more" list. An answer may also have
 no view at all: text, and optionally a code block.
@@ -17,7 +18,10 @@ import math
 import re
 from typing import Any
 
-VIEW_TYPES = ("steps", "timeline", "compare", "tree", "chart", "whatif", "diagram", "cards")
+VIEW_TYPES = (
+    "steps", "timeline", "compare", "tree", "chart", "scatter", "share", "whatif", "diagram",
+    "cards",
+)  # fmt: skip
 DIAGRAM_KINDS = ("flow", "sequence", "state")
 
 MAX_LABEL = 60
@@ -30,6 +34,11 @@ MAX_SERIES = 3  # categorical palette validates all-pairs for 3 slots
 MAX_POINTS = 60
 MAX_CODE_LINES = 40
 MAX_CODE_CHARS = 2400
+MAX_TREE_NODES = 30  # every node of a tree, both levels of children included
+MIN_SCATTER = 3
+MAX_SCATTER = 40
+MAX_SHARE_BARS = 2  # one whole, or two to compare (2000 vs 2025)
+MAX_PARTS = 6  # more than this fold into "Other"
 MAX_NODES = 12
 MAX_EDGES = 16
 STATE_ENDS = "[*]"  # a state diagram's start/end marker, allowed as an edge's from/to
@@ -104,8 +113,10 @@ def clean_say(text: str) -> str:
 
 
 def _items(
-    view: dict, key: str = "items", *, extra=None, nested: bool = False, limit: int = MAX_ITEMS
+    view: dict, key: str = "items", *, extra=None, nested: int = 0, limit: int = MAX_ITEMS
 ) -> list[dict]:
+    """Tappable items under view[key]. `nested`: how many levels of "children" each may
+    have below it (a tree: 2)."""
     raw = view.get(key)
     if not isinstance(raw, list) or not raw:
         raise ViewError(f"view.{key} must be a non-empty list")
@@ -127,7 +138,7 @@ def _items(
         if extra:
             item.update(extra(it, where))
         if nested and it.get("children"):
-            item["children"] = _items(it, "children")
+            item["children"] = _items(it, "children", nested=nested - 1)
         out.append(item)
     return out
 
@@ -147,7 +158,10 @@ def _cards(view: dict) -> dict:
 
 
 def _tree(view: dict) -> dict:
-    out = {"items": _items(view, nested=True)}
+    out = {"items": _items(view, nested=2)}
+    total = _count_nodes(out["items"])
+    if total > MAX_TREE_NODES:
+        raise ViewError(f"the tree has {total} nodes; use at most {MAX_TREE_NODES} in all")
     if view.get("root"):
         out["root"] = _text(view["root"], "view.root", MAX_LABEL)
     return out
@@ -211,6 +225,95 @@ def _chart(view: dict) -> dict:
         for n in out["notes"]:
             n["x"] = _num(n["x"], "notes.x") if kind == "line" else _text(n["x"], "notes.x", 30)
     return out
+
+
+def _count_nodes(items: list[dict]) -> int:
+    return sum(1 + _count_nodes(it.get("children") or []) for it in items)
+
+
+def _scatter(view: dict) -> dict:
+    """Things placed by two numbers, to show how they relate. Each point is a tappable
+    item (it's a thing with a name), optionally in one of up to 3 groups."""
+    groups = [_text(g, f"groups[{i}]", 40) for i, g in enumerate(view.get("groups") or [])]
+    if len(groups) > MAX_SERIES:
+        raise ViewError(f"view.groups: at most {MAX_SERIES}")
+    logs = {axis: bool(view.get(f"{axis}_log")) for axis in ("x", "y")}
+
+    def place(it: dict, where: str) -> dict:
+        out: dict[str, Any] = {}
+        for axis in ("x", "y"):
+            value = _num(it.get(axis), f"{where}.{axis}")
+            if logs[axis] and value <= 0:
+                raise ViewError(f"{where}.{axis} must be above 0 on a log axis")
+            out[axis] = value
+        if groups:
+            group = str(it.get("group") or "").strip()
+            if group not in groups:
+                raise ViewError(f"{where}.group must be one of {groups}")
+            out["group"] = group
+        return out
+
+    points = _items(view, "points", extra=place, limit=MAX_SCATTER)
+    if len(points) < MIN_SCATTER:
+        raise ViewError(f"view.points: at least {MIN_SCATTER}, or it isn't a relationship")
+    out: dict[str, Any] = {
+        "x_label": _text(view.get("x_label"), "view.x_label", 40),
+        "y_label": _text(view.get("y_label"), "view.y_label", 40),
+        "points": points,
+    }
+    if groups:
+        out["groups"] = groups
+    out.update({f"{axis}_log": True for axis, on in logs.items() if on})
+    if view.get("trend"):
+        out["trend"] = True
+    return out
+
+
+def _share(view: dict) -> dict:
+    """How a whole splits into parts: one bar, or two to compare. Parts past MAX_PARTS
+    fold into "Other" (the largest are kept), so a bar stays readable."""
+    raw = view.get("bars")
+    if isinstance(raw, list) and raw and not isinstance(raw[0], dict):
+        raw = None
+    if raw is None and view.get("parts"):  # one whole, written without "bars"
+        raw = [{"label": view.get("label") or "", "parts": view["parts"]}]
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_SHARE_BARS:
+        raise ViewError(f"view.bars must list 1-{MAX_SHARE_BARS} wholes, each with parts")
+    bars = []
+    for i, bar in enumerate(raw):
+        where = f"bars[{i}]"
+        if not isinstance(bar, dict):
+            raise ViewError(f"{where} must be an object")
+
+        def amount(it: dict, w: str) -> dict:
+            value = _num(it.get("value"), f"{w}.value")
+            if value <= 0:
+                raise ViewError(f"{w}.value must be above 0")
+            return {"value": value}
+
+        parts = _items(bar, "parts", extra=amount, limit=MAX_PARTS * 3)
+        if len(parts) < 2:
+            raise ViewError(f"{where}.parts: at least 2, or there's nothing to split")
+        if len(parts) > MAX_PARTS:
+            parts.sort(key=lambda p: -p["value"])
+            rest = parts[MAX_PARTS - 1 :]
+            names = ", ".join(p["label"] for p in rest)
+            parts = parts[: MAX_PARTS - 1] + [
+                {
+                    "label": "Other",
+                    "detail": _clip(f"Together: {names}.", MAX_DETAIL),
+                    "value": _num(sum(p["value"] for p in rest), "other"),
+                }
+            ]
+        out = {"label": _opt_text(bar.get("label"), 40), "parts": parts}
+        if bar.get("total"):
+            out["total"] = _text(bar["total"], f"{where}.total", 40)
+        bars.append(out)
+    return {"unit": _opt_text(view.get("unit"), 12), "bars": bars}
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1].rsplit(" ", 1)[0] + "…"
 
 
 _FUNCS = {"min", "max", "abs", "sqrt", "exp", "log", "pow", "round"}
@@ -319,6 +422,8 @@ _VALIDATORS = {
     "compare": _compare,
     "tree": _tree,
     "chart": _chart,
+    "scatter": _scatter,
+    "share": _share,
     "whatif": _whatif,
     "diagram": _diagram,
     "cards": _cards,
