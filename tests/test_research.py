@@ -193,8 +193,8 @@ def _research(agent_llm, answer, fetch, **kw):
 def test_data_questions_follow_links_to_the_numbers(store) -> None:  # noqa: F811
     agent = ReactLLM(
         act("search", query="payrolls data", source="news"),
-        act("read", url="https://n1.example"),
-        act("read", url="https://n1.example/data/PAYEMS.csv"),
+        act("read_page", url="https://n1.example"),
+        act("read_page", url="https://n1.example/data/PAYEMS.csv"),
         finish("Payrolls were 159,209K in Nov 2026, down 6K from Oct [2]."),
     )
     answer = StreamingLLM(reply("Down 6K in November [2].", {"followups": []}))
@@ -214,7 +214,7 @@ def test_data_questions_follow_links_to_the_numbers(store) -> None:  # noqa: F81
     assert "(a table: header and newest rows)" in agent.seen(3)
 
     given = json.loads(answer.calls[0]["messages"][0]["content"])
-    assert given["RESEARCH_NOTES"].startswith("Payrolls were 159,209K")
+    assert given["LOOKUP_NOTES"].startswith("Payrolls were 159,209K")
     data = given["SOURCES"][1]
     assert data["title"] == "PAYEMS.csv (data) · n1.example"
     assert data["content"].endswith("2026-11-01,159209")
@@ -229,8 +229,8 @@ def test_data_questions_follow_links_to_the_numbers(store) -> None:  # noqa: F81
 @needs_harness
 def test_it_only_opens_links_it_was_shown(store) -> None:  # noqa: F811
     agent = ReactLLM(
-        act("read", url="https://n1.example/data/PAYEMS.csv"),  # not seen yet: refused
-        act("read", url="http://127.0.0.1:8765/api/threads"),  # never
+        act("read_page", url="https://n1.example/data/PAYEMS.csv"),  # not seen yet: refused
+        act("read_page", url="http://127.0.0.1:8765/api/threads"),  # never
         finish("Couldn't get it."),
     )
     fetch = _pages()
@@ -264,7 +264,7 @@ def test_a_page_built_by_javascript_is_read_in_the_browser(store) -> None:  # no
     browser = FakeBrowser()
     agent = ReactLLM(
         act("search", query="payrolls data", source="news"),
-        act("read", url="https://n1.example"),
+        act("read_page", url="https://n1.example"),
         finish("The dashboard says Nov 2026: 159,209 [1]."),
     )
     answer = StreamingLLM(reply("159,209 [1].", {"followups": []}))

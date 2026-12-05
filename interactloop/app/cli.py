@@ -34,7 +34,7 @@ def build_conversation(
     config: SearchConfig | None = None,
     root: Path | None = None,
 ) -> tuple[Conversation, str | None]:
-    """`root`: the folder the files agent may look through (None: no local files)."""
+    """`root`: the folder the lookup agent may look through (None: no local files)."""
     responder, label = None, None
     config = config or SearchConfig()
     if not web_search:

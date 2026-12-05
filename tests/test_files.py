@@ -13,7 +13,6 @@ from interactloop.app.cli import describe_web
 from interactloop.conversation import Conversation
 from interactloop.files import FileError, LocalFiles, usable_root
 from interactloop.llm import HarnessResponder
-from interactloop.llm.search_agent import Gathered
 from interactloop.search import WebSearch
 from interactloop.settings import SearchConfig
 from tests.test_loop import (
@@ -121,8 +120,8 @@ def statuses(events) -> list[str]:
 def test_the_files_agent_looks_then_the_answer_cites_the_lines(store, tmp_path) -> None:  # noqa: F811
     root = _project(tmp_path)
     agent = ReactLLM(
-        acts(("grep", {"pattern": "def login"}), ("read", {"path": "../../etc/passwd"})),
-        act("read", path="src/auth.py", start=1, end=2),
+        acts(("grep", {"pattern": "def login"}), ("read_file", {"path": "../../etc/passwd"})),
+        act("read_file", path="src/auth.py", start=1, end=2),
         finish("`login` is in src/auth.py [1]."),
     )
     answer = StreamingLLM(reply("`login` checks the password [1] [5].", {"followups": []}))
@@ -148,7 +147,7 @@ def test_the_files_agent_looks_then_the_answer_cites_the_lines(store, tmp_path) 
             "content": "def login(user):\n    return check_password(user)",
         }
     ]
-    assert sent["FOLDER_NOTES"] == "`login` is in src/auth.py [1]."
+    assert sent["LOOKUP_NOTES"] == "`login` is in src/auth.py [1]."
     assert "excerpts of the person's own files" in answer.calls[0]["system"]
     turn = deltas(events)[-1]["value"]
     assert turn["say"] == "`login` checks the password [1]."  # [5] doesn't exist
@@ -168,7 +167,7 @@ def test_no_looking_when_the_question_isnt_about_the_folder(store, tmp_path) -> 
     assert len(agent.calls) == 1
     assert statuses(events) == []
     sent = json.loads(answer.calls[0]["messages"][0]["content"])
-    assert "SOURCES" not in sent and "FOLDER_NOTES" not in sent
+    assert "SOURCES" not in sent and "LOOKUP_NOTES" not in sent
 
 
 def test_the_folder_toggle_off_reads_nothing(store, tmp_path) -> None:  # noqa: F811
@@ -194,17 +193,18 @@ def test_a_broken_agent_means_no_files_not_a_failed_answer(store, tmp_path) -> N
 
 @needs_harness
 def test_reads_stop_at_the_budget(store, tmp_path) -> None:  # noqa: F811
-    from interactloop.llm import files_agent
+    from interactloop.llm import lookup_agent
 
     root = _project(tmp_path)
     reads = [
-        ("read", {"path": "src/auth.py", "start": i * 10 + 1, "end": i * 10 + 5}) for i in range(10)
+        ("read_file", {"path": "src/auth.py", "start": i * 10 + 1, "end": i * 10 + 5})
+        for i in range(10)
     ]
     agent = ReactLLM(acts(*reads), finish("read a lot"))
     answer = StreamingLLM(reply("Ok.", {"followups": []}))
     collect(Conversation(store, _responder(answer, agent, root)), run_input(message="Read it all"))
     sent = json.loads(answer.calls[0]["messages"][0]["content"])
-    assert len(sent["SOURCES"]) == files_agent.MAX_EXCERPTS
+    assert len(sent["SOURCES"]) == lookup_agent.MAX_EXCERPTS
     assert "enough has been read" in agent.seen(1)
 
 
@@ -332,22 +332,16 @@ def test_no_suggested_commands_without_a_folder(store) -> None:  # noqa: F811
     assert "COMMAND, when present" not in answer.calls[0]["system"]
 
 
-def test_gathered_then_shifts_the_second_ones_numbers() -> None:
-    a = Gathered(sources=[{"url": "a"}], searches=["x"], folder_notes="n")
-    b = Gathered(sources=[{"url": "b"}, {"url": "c"}], research_notes="From [2], not [1].")
-    both = a.then(b)
-    assert [s["url"] for s in both.sources] == ["a", "b", "c"]
-    assert both.research_notes == "From [3], not [2]."
-    assert both.folder_notes == "n" and both.searches == ["x"]
-
-
 @needs_harness
-def test_files_then_web_sources_are_numbered_in_order(store, tmp_path) -> None:  # noqa: F811
-    source = FakeSource("news", {"auth library cve": [_r(1)]})
-    files_llm = ReactLLM(act("read", path="README.md"), finish("README read [1]"))
-    search_llm = ReactLLM(
-        act("search", query="auth library cve", source="news"),
-        finish("A CVE was filed [1]."),  # the web's own numbering
+def test_one_agent_uses_the_folder_to_know_what_to_search(store, tmp_path) -> None:  # noqa: F811
+    """ "Is our auth library affected?": the version is in the folder, the advisory on the
+    web. One agent has both, so the search can name the version."""
+    root = _project(tmp_path)
+    source = FakeSource("news", {"authlib 1.2 CVE": [_r(1)]})
+    agent = ReactLLM(
+        act("read_file", path="README.md"),
+        act("search", query="authlib 1.2 CVE", source="news"),
+        finish("The README [1]; a CVE for 1.2 [2]."),
     )
     answer = StreamingLLM(reply("The app [1]; the CVE [2].", {"followups": []}))
     cfg = SearchConfig()
@@ -355,15 +349,39 @@ def test_files_then_web_sources_are_numbered_in_order(store, tmp_path) -> None: 
         answer,
         search=WebSearch(cfg, [source]),
         config=cfg,
-        search_llm=search_llm,
-        files=LocalFiles(_project(tmp_path)),
+        search_llm=agent,
+        files=LocalFiles(root),
     )
-    responder.files_agent._llm = files_llm  # one model per agent, to script them apart
     collect(Conversation(store, responder), run_input(message="Is our auth library affected?"))
+    task = agent.task()
+    assert task["FOLDER"]["name"] == root.name and task["SOURCES"][0]["name"] == "news"
+    assert "never code, file contents" in agent.systems[0]  # both are on: the privacy rule
+    assert source.queries == ["authlib 1.2 CVE"]
     sent = json.loads(answer.calls[0]["messages"][0]["content"])
-    assert [s["n"] for s in sent["SOURCES"]] == [1, 2]
-    assert sent["SOURCES"][0]["content"].startswith("# demo")  # code is never digested away
-    assert sent["RESEARCH_NOTES"] == "A CVE was filed [2]."
+    assert [s["n"] for s in sent["SOURCES"]] == [1, 2]  # in the order read
+    assert sent["SOURCES"][0]["content"].startswith("# demo")
+    assert sent["SOURCES"][1]["url"] == "https://n1.example"
+    assert sent["LOOKUP_NOTES"] == "The README [1]; a CVE for 1.2 [2]."
+
+
+@needs_harness
+def test_the_tools_are_only_what_is_on(store, tmp_path) -> None:  # noqa: F811
+    source = FakeSource("news")
+    agent = ReactLLM(finish(""), finish(""))
+    answer = StreamingLLM(reply("A.", {"followups": []}), reply("B.", {"followups": []}))
+    cfg = SearchConfig()
+    responder = HarnessResponder(
+        answer, search=WebSearch(cfg, [source]), config=cfg, search_llm=agent,
+        files=LocalFiles(_project(tmp_path)),
+    )  # fmt: skip
+    convo = Conversation(store, responder)
+    collect(convo, run_input(message="How does login work?", web=False))
+    collect(convo, run_input(thread="t2", message="Latest news?", files=False))
+    folder_only, web_only = agent.systems
+    assert "grep {" in folder_only and "search {" not in folder_only
+    assert "SOURCES" not in agent.task(0) and "FOLDER" in agent.task(0)
+    assert "search {" in web_only and "grep {" not in web_only
+    assert "FOLDER" not in agent.task(1) and "SOURCES" in agent.task(1)
 
 
 def test_startup_line_names_the_folder(tmp_path) -> None:

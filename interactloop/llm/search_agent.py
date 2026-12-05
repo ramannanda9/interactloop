@@ -1,12 +1,12 @@
-"""The search step: gathers what an answer needs before the answer is written.
+"""The lookup step: gathers what an answer needs before the answer is written.
 
 1. Links pasted into the question are read (and, going deeper into an item, the pages it
    cites: the first answer only saw their search snippets). No decision needed: read them.
-2. When the web is on and search sources are configured, an agent-harness agent takes the
-   question and decides for itself what to do, with harness tools (research_agent.py):
-   search the configured sources (MCP servers through the harness's MCP client, or built-in
-   ones) and read pages, following their links to the data. A question that needs nothing
-   is finished in one step. It runs on a small, cheap model when there is one.
+2. One agent-harness agent (lookup_agent.py) takes the question and decides for itself what
+   it needs, with the tools that are on: the web (search the configured sources, read pages
+   and follow their links) when it's on and sources are configured, and the project folder
+   (grep, glob, read files) when it's open. A question that needs nothing is finished in one
+   step. It runs on a small, cheap model when there is one.
 
 The answering model then gets what was read as numbered sources, plus the agent's notes. If
 the agent fails, the answer is told the lookup failed: never that there's no web access.
@@ -16,14 +16,14 @@ from __future__ import annotations
 
 import importlib.util
 import logging
-import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urldefrag, urlparse
 
+from interactloop.files import LocalFiles
 from interactloop.llm.json_call import UsageMeter
-from interactloop.llm.research_agent import PageReader, ResearchAgent, Trail
+from interactloop.llm.lookup_agent import LookupAgent, PageReader, Trail
 from interactloop.search import (
     MAX_PAGES,
     BrowserReader,
@@ -35,19 +35,18 @@ from interactloop.settings import SearchConfig
 
 log = logging.getLogger(__name__)
 
-LOOKUP_FAILED = "the lookup step failed this time (nothing was searched)"
+LOOKUP_FAILED = "the lookup step failed this time (nothing was looked up)"
 
 
 @dataclass
 class Gathered:
-    """What the search agent found for one question."""
+    """What the lookup step found for one question."""
 
     sources: list[dict[str, str]] = field(default_factory=list)  # numbered by position + 1
     notes: list[str] = field(default_factory=list)  # sources that failed, links not read
     searches: list[str] = field(default_factory=list)
     failed: set[str] = field(default_factory=set)  # sources that failed this turn
-    folder_notes: str = ""  # the files agent's own summary of what it found
-    research_notes: str = ""  # the lookup agent's own summary of what it found
+    lookup_notes: str = ""  # the lookup agent's own summary of what it found
 
     def payload(self) -> dict[str, Any]:
         """What the answering model is given."""
@@ -65,28 +64,9 @@ class Gathered:
                     given.pop("snippet", None)
         if self.notes:
             out["SOURCE_NOTES"] = self.notes
-        if self.folder_notes:
-            out["FOLDER_NOTES"] = self.folder_notes
-        if self.research_notes:
-            out["RESEARCH_NOTES"] = self.research_notes
+        if self.lookup_notes:
+            out["LOOKUP_NOTES"] = self.lookup_notes
         return out
-
-    def then(self, other: Gathered) -> Gathered:
-        """This, followed by `other`: its sources numbered after ours, and the [n] in its
-        notes moved along with them."""
-        shift = len(self.sources)
-
-        def moved(notes: str) -> str:
-            return re.sub(r"\[(\d+)\]", lambda m: f"[{int(m[1]) + shift}]", notes)
-
-        return Gathered(
-            sources=self.sources + other.sources,
-            notes=sorted(set(self.notes) | set(other.notes)),
-            searches=self.searches + other.searches,
-            failed=self.failed | other.failed,
-            folder_notes=self.folder_notes or other.folder_notes,
-            research_notes=self.research_notes or moved(other.research_notes),
-        )
 
 
 class SearchAgent:
@@ -113,27 +93,36 @@ class SearchAgent:
             check=check_public if fetcher is None else _any,
         )
 
-    async def run(self, payload: dict[str, Any], search: bool) -> AsyncIterator[tuple[str, Any]]:
+    async def run(
+        self,
+        payload: dict[str, Any],
+        search: bool,
+        web: bool = True,
+        files: LocalFiles | None = None,
+    ) -> AsyncIterator[tuple[str, Any]]:
         """Yields ("status", text)* then exactly one ("done", Gathered).
-        `search=False`: only pasted links are read (the answer's model searches itself)."""
+        `web=False`: nothing leaves the machine. `search=False`: no web tools (the answer's
+        model searches itself); pasted links are still read. `files`: the open folder."""
         got = Gathered()
-        if self.config.fetch:
+        search = search and web and self.searcher is not None
+        if web and self.config.fetch:
             for url in _to_read(payload):
                 yield "status", f"Reading {_host(url)}…"
                 page = await self._open(url, got)
                 if page is not None:
                     got.sources.append({**page, "read": "yes"})
-        if search and self.searcher is not None:
+        if search or files is not None:
             if not has_harness():
                 got.notes.append("looking things up needs agent-harness, which isn't installed")
             else:
-                async for status in self._look(payload, got):
+                async for status in self._look(payload, got, search, files):
                     yield "status", status
         yield "done", got
 
-    async def _look(self, payload: dict[str, Any], got: Gathered) -> AsyncIterator[str]:
-        """The agent: searches and reads as it sees fit, filling `got`."""
-        assert self.searcher is not None
+    async def _look(
+        self, payload: dict[str, Any], got: Gathered, search: bool, files: LocalFiles | None
+    ) -> AsyncIterator[str]:
+        """The agent: looks as it sees fit, filling `got`."""
         seen = {_norm(u) for u in _to_read(payload)}
         for s in got.sources:  # pages already read: their links may be followed
             seen.add(_norm(s["url"]))
@@ -145,24 +134,39 @@ class SearchAgent:
             reads=0,
         )
         brief = _brief(payload)
-        brief["SOURCES"] = self.searcher.choices()
+        if search and self.searcher is not None:
+            brief["SOURCES"] = self.searcher.choices()
         if got.sources:
             brief["READ"] = [
                 {"n": i, "title": s["title"], "url": s["url"]} for i, s in enumerate(got.sources, 1)
             ]
-        agent = ResearchAgent(self._llm, self.searcher, self.reader, self.meter)
+        if files is not None:
+            brief["FOLDER"] = {"name": files.name, "files": files.overview()}
+        agent = LookupAgent(
+            self._llm,
+            self.searcher if search else None,
+            self.reader if search else None,
+            files,
+            self.meter,
+        )
         result: dict[str, Any] = {}
         async for kind, value in agent.run(brief, trail):
             if kind == "status":
                 yield value
             else:
                 result = value
-        got.research_notes = result.get("notes", "")
+        # Its notes, when it looked at something (it used a tool, or was given pages to
+        # read): not a "nothing needed" from a question it answered without looking.
+        if result.get("looked") or "READ" in brief:
+            got.lookup_notes = result.get("notes", "")
         got.searches += trail.searches
         got.notes = sorted(set(got.notes) | set(trail.notes))
         got.failed |= trail.failed
         if not result.get("ok"):
             got.notes.append(LOOKUP_FAILED)
+        for s in got.sources:  # only for spotting a re-read
+            for key in ("path", "start", "end", "links"):
+                s.pop(key, None)
 
     async def _open(self, url: str, got: Gathered) -> dict[str, Any] | None:
         """The page, its text also as "content" (given to the answer whole), or None with

@@ -35,7 +35,6 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from interactloop.files import LocalFiles
-from interactloop.llm.files_agent import FilesAgent
 from interactloop.llm.json_call import LLMOutputError, UsageMeter, complete_json, parse_json_text
 from interactloop.llm.prompts import (
     FOLDER_RULES,
@@ -108,7 +107,6 @@ class HarnessResponder:
         )
         self.search_model = getattr(search_llm, "model", None)
         self.files = files
-        self.files_agent = FilesAgent(search_llm or llm, files, self.meter) if files else None
 
     @property
     def web_search(self) -> bool:
@@ -155,18 +153,15 @@ class HarnessResponder:
                     "read": "yes",  # always listed: it's what they asked about
                 }
             )
-        elif folder and self.files_agent is not None:
-            async for kind, value in self.files_agent.run(payload):
-                if kind == "done":
-                    got = value
-                else:
-                    yield kind, value
-        if web and not command and (self.fetch or self.searcher is not None):
-            async for kind, value in self.agent.run(payload, search=not builtin):
+        elif folder or (web and (self.fetch or self.searcher is not None)):
+            # One agent, with the tools that are on: the web, the folder, or both.
+            async for kind, value in self.agent.run(
+                payload, search=not builtin, web=web, files=self.files if folder else None
+            ):
                 if kind == "status":
                     yield "status", value
                 else:
-                    got = got.then(value)
+                    got = value
         numbered = got.sources
         searches = list(got.searches)
         payload = {**payload, **got.payload()}

@@ -529,7 +529,7 @@ class FilesAgentLLM:
     @staticmethod
     def _plan(q: str):
         if "login" in q:
-            yield {"thought": "", "action": "read", "args": {"path": "src/auth.py"}}
+            yield {"thought": "", "action": "read_file", "args": {"path": "src/auth.py"}}
         yield {"thought": "", "action": "finish", "answer": "done", "confidence": 1}
 
 

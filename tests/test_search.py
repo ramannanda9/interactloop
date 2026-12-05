@@ -458,9 +458,12 @@ class ReactLLM:
     def __init__(self, *steps) -> None:
         self.steps = [s if isinstance(s, str) else json.dumps(s) for s in steps]
         self.calls: list[list[dict]] = []
+        self.systems: list[str] = []  # the system prompt of each run (its first call)
         self.last_usage = {"tokens_in": 100, "tokens_out": 20}
 
     async def complete(self, system, messages, **kwargs):
+        if sum(m["role"] == "assistant" for m in messages) == 0:
+            self.systems.append(system)
         self.calls.append(messages)
         return {"text": self.steps.pop(0)}
 
@@ -612,7 +615,7 @@ def test_a_question_that_needs_nothing_is_answered_without_a_lookup(store) -> No
     task = agent.task(0)
     assert task["QUESTION"] == "How do vaccines work?" and task["SOURCES"][0]["name"] == "news"
     given = json.loads(answer.calls[0]["messages"][0]["content"])
-    assert not {"SOURCES", "SOURCE_NOTES", "RESEARCH_NOTES"} & set(given)
+    assert not {"SOURCES", "SOURCE_NOTES", "LOOKUP_NOTES"} & set(given)
 
 
 STORY = "<html><title>Bill</title><body><p>" + "Parliament passed the bill on Tuesday. " * 30
@@ -625,7 +628,7 @@ def test_the_agent_searches_reads_and_hands_the_answer_what_it_found(store) -> N
     source = FakeSource("news", {"india news this week": [_r(1), _r(2), _r(3)]})
     agent = ReactLLM(
         act("search", query="india news this week", source="news"),
-        act("read", url="https://n2.example"),
+        act("read_page", url="https://n2.example"),
         finish("Parliament passed the bill on Tuesday [2]."),
     )
     answer = StreamingLLM(reply("The bill passed [2]. Rains eased [3] [9].", {"followups": []}))
@@ -635,7 +638,7 @@ def test_the_agent_searches_reads_and_hands_the_answer_what_it_found(store) -> N
     assert "[1] Result 1  https://n1.example\n    fact 1" in agent.seen(1)
     assert "Parliament passed the bill on Tuesday." in agent.seen(2)
     given = json.loads(answer.calls[0]["messages"][0]["content"])
-    assert given["RESEARCH_NOTES"] == "Parliament passed the bill on Tuesday [2]."
+    assert given["LOOKUP_NOTES"] == "Parliament passed the bill on Tuesday [2]."
     by_n = {s["n"]: s for s in given["SOURCES"]}
     assert "Parliament passed the bill" in by_n[2]["content"] and "snippet" not in by_n[2]
     assert by_n[1]["snippet"] == "fact 1" and "content" not in by_n[1]
@@ -728,7 +731,7 @@ def test_a_pasted_page_is_read_first_and_its_links_can_be_followed(store) -> Non
             },
         }
     )
-    agent = ReactLLM(act("read", url="https://bank.example/rates.csv"), finish("5.00% [2]."))
+    agent = ReactLLM(act("read_page", url="https://bank.example/rates.csv"), finish("5.00% [2]."))
     answer = StreamingLLM(reply("Cut to 5% [2].", {"followups": []}))
     collect(
         Conversation(store, _agent(answer, agent, [FakeSource("news")], fetcher=fetch)),
@@ -774,7 +777,7 @@ def test_going_deeper_reads_the_articles_the_item_cites(store) -> None:  # noqa:
     assert "Court case" in json.dumps(task["ABOUT"])
     assert [r["url"] for r in task["READ"]] == ["https://n3.example", "https://n1.example"]
     given = json.loads(answer.calls[1]["messages"][0]["content"])
-    assert given["RESEARCH_NOTES"] == "The case was about rates [1]."
+    assert given["LOOKUP_NOTES"] == "The case was about rates [1]."
     more = store.get("t1")["turns"][0]["view"]["items"][0]["more"][0]
     assert more["sources"][0]["url"] == "https://n3.example"
 
