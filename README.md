@@ -41,6 +41,21 @@ Nothing leaves your machine for this unless one of these applies:
 - **Going deeper reads the articles.** A first answer works from search results (headlines
   and snippets), so it stays quick. "Go deeper" on an item opens the pages that item cites
   (two at most) and answers from their full text.
+- **Questions about data follow links.** "Chart payrolls from FRED", "what does the release
+  table say": with configured sources, a research agent searches, reads the best result and
+  follows its links (a "View all" table, a CSV download) to the actual numbers, then the
+  answer charts them. It opens only links it was shown (in results, on pages it read, or in
+  your question), never this machine or your local network, at most 4 pages. A table keeps
+  its header and newest rows. Slower than a plain answer (often 30-60s), so only questions
+  that need it take this path.
+- **A browser, if you want one,** reads pages that JavaScript builds (dashboards, app-like
+  sites), which a plain download sees almost empty. It's only used when a download comes back
+  nearly empty, and only navigates and reads (no clicks, typing or downloads):
+
+  ```toml
+  [search.browser]
+  mcp = "npx @playwright/mcp --headless --isolated"   # a throwaway profile: no cookies
+  ```
 - **The model's own search** is used when it has one: Anthropic models (`anthropic`,
   `claude-code`) with agent-harness 0.15 or later. Billed by Anthropic per search.
 - **Search sources you configure** are used by any other model. One small call decides

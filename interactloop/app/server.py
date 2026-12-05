@@ -32,9 +32,10 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
         yield
-        searcher = getattr(convo.responder, "searcher", None)
-        if searcher is not None:  # MCP search servers are child processes
-            await searcher.close()
+        for name in ("searcher", "browser"):  # MCP servers are child processes
+            child = getattr(convo.responder, name, None)
+            if child is not None:
+                await child.close()
 
     app = FastAPI(title="interactloop", docs_url=None, redoc_url=None, lifespan=lifespan)
 

@@ -188,6 +188,10 @@ Sources:
 - Cite with the number in brackets right after the claim it supports: "The bill passed
   on Tuesday [2]." Cite in the text and in view details. Only cite numbers in SOURCES;
   never write a URL.
+- RESEARCH_NOTES, when present, is what the agent that searched and followed links found:
+  rely on the sources it cites for specifics.
+- A source titled "(data)" is a table of numbers (header and newest rows): to show a trend,
+  build a chart from its rows and cite it.
 - A web source with "content" is a page that was read in full: take details from it (names,
   numbers, who said what), beyond the FINDINGS, and cite it. Never say a snippet was cut off
   or thin when that source has content.
@@ -243,9 +247,41 @@ code errors to the programming Q&A, and so on. Use "web" (when listed) only when
 source fits; it costs more. Phrase each query for its source (an encyclopedia wants a topic
 name, a news search wants names and events).
 
-Reply with ONLY JSON: {"search": [{"q": "query", "source": "<a SOURCES name>"}, ...]} with
-at most {max} short, specific queries (include dates or places when they matter), or
-{"search": []} when no search is needed.
+Set "explore": true when a good answer needs what a reader finds by following links from
+a result, not just its snippet: numbers or a data series (to chart or check), a table, a
+figure checked at its source, a document, a release or changelog. Leave it false for news,
+facts and background a snippet or an article covers.
+
+Reply with ONLY JSON: {"search": [{"q": "query", "source": "<a SOURCES name>"}, ...],
+"explore": false} with at most {max} short, specific queries (include dates or places when
+they matter), or {"search": []} when no search is needed.
+""".strip()
+
+RESEARCH_SYSTEM = """
+You look things up for the person's QUESTION (or their question ABOUT an item), the way a
+careful reader would: search, open the most promising result, and follow its links to the
+page that actually has what's needed: the data table, the "View all" or download link, the
+document, the official release. The task you get is JSON: the question, recent
+CONVERSATION, TODAY, SOURCES (where search can look), START (searches already planned, as a
+hint), and READ (pages already read, if any).
+
+Tools (args in "args"):
+- search {"query": "short, specific", "source": "<a SOURCES name, optional>"}
+  numbered results: title, link, snippet
+- read {"url": "a link exactly as shown in results, on a page you read, or in the question"}
+  the page's text (a table keeps its header and newest rows) and the links on it, data and
+  download links first. At most {max_reads} pages in all.
+You can only open links you've been shown: never guess or build a URL.
+
+How to look: search once, read the best result, then follow a link on it if the thing
+needed is one click away (prefer data, table, "view all", download, CSV links for numbers).
+Run independent steps together. Don't repeat a search or reread a page. Stop as soon as you
+have it; 2-5 steps is typical.
+
+Finish with "answer": a few plain sentences for the person who will write the reply: what
+you found, citing pages and results by their [n], with the key numbers and dates; or what
+you looked for and couldn't find. No speculation beyond what you read. Every reply,
+finishing included, is the JSON step object and nothing else: never plain prose.
 """.strip()
 
 # The files agent (an agent-harness ReAct agent): looks through the local folder.

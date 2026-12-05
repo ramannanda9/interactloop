@@ -19,17 +19,26 @@ gets the raw results instead, as before.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import logging
 import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urldefrag, urlparse
 
 from interactloop.llm.json_call import UsageMeter, parse_json_text
 from interactloop.llm.prompts import DECIDE_SEARCH_SYSTEM, DIGEST_SYSTEM
-from interactloop.search import MAX_PAGES, WebSearch, links_in, read_page
+from interactloop.llm.research_agent import PageReader, ResearchAgent, Trail
+from interactloop.search import (
+    MAX_PAGES,
+    BrowserReader,
+    WebSearch,
+    check_public,
+    links_in,
+    read_page,
+)
 from interactloop.settings import SearchConfig
 
 log = logging.getLogger(__name__)
@@ -55,6 +64,7 @@ class Gathered:
     searches: list[str] = field(default_factory=list)
     failed: set[str] = field(default_factory=set)  # sources that failed this turn
     folder_notes: str = ""  # the files agent's own summary of what it found
+    research_notes: str = ""  # the research agent's own summary of what it found
 
     def payload(self) -> dict[str, Any]:
         """What the answering model is given."""
@@ -80,6 +90,8 @@ class Gathered:
             out["SOURCE_NOTES"] = self.notes
         if self.folder_notes:
             out["FOLDER_NOTES"] = self.folder_notes
+        if self.research_notes:
+            out["RESEARCH_NOTES"] = self.research_notes
         return out
 
     def then(self, other: Gathered) -> Gathered:
@@ -98,6 +110,7 @@ class Gathered:
             searches=self.searches + other.searches,
             failed=self.failed | other.failed,
             folder_notes=self.folder_notes or other.folder_notes,
+            research_notes=self.research_notes or other.research_notes,
         )
 
 
@@ -109,12 +122,16 @@ class SearchAgent:
         config: SearchConfig,
         fetcher: Any = None,
         meter: UsageMeter | None = None,
+        browser: BrowserReader | None = None,
     ) -> None:
         self._llm = llm
         self.searcher = searcher
         self.config = config
         self._fetcher = fetcher
         self.meter = meter or UsageMeter()
+        # The research agent's reader. A fetcher given here is a stand-in (tests), so its
+        # made-up hosts aren't looked up; the real one checks every link itself.
+        self.reader = PageReader(fetcher, browser, check=check_public if fetcher is None else _any)
 
     async def run(self, payload: dict[str, Any], search: bool) -> AsyncIterator[tuple[str, Any]]:
         """Yields ("status", text)* then exactly one ("done", Gathered).
@@ -130,9 +147,19 @@ class SearchAgent:
                     opened += _has_text(page)
 
         budget = self.config.max_searches
+        explored = False
         if search and self.searcher is not None:
-            plan = (await self._plan(payload))[:budget]
-            if plan:
+            plan, explore = await self._plan(payload)
+            plan = plan[:budget]
+            if explore and _can_explore():
+                # Data, a table, a figure at its source: search and follow links.
+                async for kind, value in self._explore(payload, got, plan, budget):
+                    if kind == "status":
+                        yield kind, value
+                    else:
+                        budget = value
+                explored = True
+            elif plan:
                 yield "status", _searching(plan)
                 await self._search(plan, got)
                 budget -= len(plan)
@@ -143,7 +170,7 @@ class SearchAgent:
         # a first answer, at once and briefly, so it stays quick.
         want = MAX_PAGES - opened
         candidates = [s for s in got.sources if "content" not in s]
-        if want > 0 and candidates and self.config.fetch:
+        if want > 0 and candidates and self.config.fetch and not explored:
             if "DEEPER" in payload:
                 for result in candidates[:DEEPER_TRIES]:
                     if opened >= MAX_PAGES:
@@ -181,6 +208,34 @@ class SearchAgent:
                 await self._digest(payload, got)
         yield "done", got
 
+    async def _explore(
+        self, payload: dict[str, Any], got: Gathered, plan: list, budget: int
+    ) -> AsyncIterator[tuple[str, Any]]:
+        """The research agent, from what's gathered so far. Yields ("status", text)*, then
+        ("budget", searches left)."""
+        seen = {_norm(s["url"]) for s in got.sources}
+        for s in got.sources:  # pages already read: their links may be followed
+            seen |= {_norm(lk["url"]) for lk in s.get("links") or []}
+        seen |= {_norm(u) for u in _to_read(payload)}
+        trail = Trail(sources=got.sources, seen=seen, searches_left=budget)
+        brief = _brief(payload)
+        brief["SOURCES"] = self.searcher.choices() if self.searcher else []
+        brief["START"] = [{"q": q, "source": w or "web"} for q, w in plan]
+        if got.sources:
+            brief["READ"] = [
+                {"n": i, "title": s["title"], "url": s["url"]} for i, s in enumerate(got.sources, 1)
+            ]
+        agent = ResearchAgent(self._llm, self.searcher, self.reader, self.meter)
+        async for kind, value in agent.run(brief, trail):
+            if kind == "status":
+                yield kind, value
+            else:
+                got.research_notes = value
+        got.searches += trail.searches
+        got.notes = sorted(set(got.notes) | set(trail.notes))
+        got.failed |= trail.failed
+        yield "budget", trail.searches_left
+
     async def _open(
         self, url: str, got: Gathered, quiet: bool = False, wait: float | None = None
     ) -> dict[str, str] | None:
@@ -211,15 +266,17 @@ class SearchAgent:
         got.sources += new[: min(MAX_RESULTS, room)]
         got.notes = sorted(set(got.notes) | set(failed))
 
-    async def _plan(self, payload: dict[str, Any]) -> list[tuple[str, str | None]]:
-        """Does answering need a search, for what, and where? [] on any doubt."""
+    async def _plan(self, payload: dict[str, Any]) -> tuple[list[tuple[str, str | None]], bool]:
+        """Does answering need a search, for what, and where ([] on any doubt); and does it
+        need links followed (explore)?"""
         assert self.searcher is not None
         brief = _brief(payload)
         brief["SOURCES"] = self.searcher.choices()
         data = await self._call(
             DECIDE_SEARCH_SYSTEM.replace("{max}", str(self.config.max_searches)), brief, 300
         )
-        return _plan_from(data.get("search") if data else None, brief["SOURCES"])
+        plan = _plan_from(data.get("search") if data else None, brief["SOURCES"])
+        return plan, bool(data and data.get("explore") is True)
 
     async def _digest(self, payload: dict[str, Any], got: Gathered) -> list[tuple[str, str | None]]:
         """Facts that answer the question, with their source numbers. Sets got.findings
@@ -276,6 +333,22 @@ def _brief(payload: dict[str, Any]) -> dict[str, Any]:
         for t in payload.get("CONVERSATION", [])[-3:]
     ]
     return brief
+
+
+async def _any(url: str) -> None:
+    """No check: for a stand-in fetcher."""
+
+
+def _norm(url: str) -> str:
+    return urldefrag(str(url).strip())[0]
+
+
+def _can_explore() -> bool:
+    """The research agent runs on agent-harness's agent loop."""
+    try:
+        return importlib.util.find_spec("agents.base") is not None
+    except ModuleNotFoundError:
+        return False
 
 
 def _plan_from(raw: Any, choices: list[dict[str, str]]) -> list[tuple[str, str | None]]:

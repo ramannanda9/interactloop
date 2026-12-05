@@ -46,7 +46,7 @@ from interactloop.llm.prompts import (
     VIEW_MARKER,
 )
 from interactloop.llm.search_agent import Gathered, SearchAgent
-from interactloop.search import WebSearch
+from interactloop.search import BrowserReader, WebSearch
 from interactloop.settings import SearchConfig
 from interactloop.views import ViewError, clean_say, validate_answer
 
@@ -74,6 +74,7 @@ class HarnessResponder:
         fetcher: Any = None,
         search_llm: Any = None,
         files: LocalFiles | None = None,
+        browser: Any = None,
     ) -> None:
         self._llm = llm
         self._max_tokens = max_tokens
@@ -93,8 +94,17 @@ class HarnessResponder:
         self.fetch = self.config.fetch
         if self.searcher is not None:
             self.searcher.meter = self.meter
+        # A browser for pages JavaScript builds: the one given, or the configured one.
+        if browser is None and allowed and self.config.browser is not None:
+            browser = BrowserReader(self.config.browser)
+        self.browser = browser
         self.agent = SearchAgent(
-            search_llm or llm, self.searcher, self.config, fetcher, meter=self.meter
+            search_llm or llm,
+            self.searcher,
+            self.config,
+            fetcher,
+            meter=self.meter,
+            browser=browser,
         )
         self.search_model = getattr(search_llm, "model", None)
         self.files = files

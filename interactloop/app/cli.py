@@ -186,6 +186,9 @@ def describe_web(convo: Conversation) -> str:
     if d["sources"] and getattr(r, "search_model", None):
         search += f" (agent: {r.search_model})"
     search += ", reads links" if d["fetch"] else ""
+    search += (
+        " (and a browser for pages built by JavaScript)" if getattr(r, "browser", None) else ""
+    )
     return search + (f"; files: {d['folder']}" if d.get("folder") else "")
 
 
