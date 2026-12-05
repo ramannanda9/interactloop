@@ -35,7 +35,6 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from interactloop.files import LocalFiles
-from interactloop.llm.files_agent import FilesAgent
 from interactloop.llm.json_call import LLMOutputError, UsageMeter, complete_json, parse_json_text
 from interactloop.llm.prompts import (
     FOLDER_RULES,
@@ -46,7 +45,7 @@ from interactloop.llm.prompts import (
     VIEW_MARKER,
 )
 from interactloop.llm.search_agent import Gathered, SearchAgent
-from interactloop.search import WebSearch
+from interactloop.search import BrowserReader, WebSearch
 from interactloop.settings import SearchConfig
 from interactloop.views import ViewError, clean_say, validate_answer
 
@@ -74,6 +73,7 @@ class HarnessResponder:
         fetcher: Any = None,
         search_llm: Any = None,
         files: LocalFiles | None = None,
+        browser: Any = None,
     ) -> None:
         self._llm = llm
         self._max_tokens = max_tokens
@@ -93,12 +93,20 @@ class HarnessResponder:
         self.fetch = self.config.fetch
         if self.searcher is not None:
             self.searcher.meter = self.meter
+        # A browser for pages JavaScript builds: the one given, or the configured one.
+        if browser is None and allowed and self.config.browser is not None:
+            browser = BrowserReader(self.config.browser)
+        self.browser = browser
         self.agent = SearchAgent(
-            search_llm or llm, self.searcher, self.config, fetcher, meter=self.meter
+            search_llm or llm,
+            self.searcher,
+            self.config,
+            fetcher,
+            meter=self.meter,
+            browser=browser,
         )
         self.search_model = getattr(search_llm, "model", None)
         self.files = files
-        self.files_agent = FilesAgent(search_llm or llm, files, self.meter) if files else None
 
     @property
     def web_search(self) -> bool:
@@ -145,18 +153,15 @@ class HarnessResponder:
                     "read": "yes",  # always listed: it's what they asked about
                 }
             )
-        elif folder and self.files_agent is not None:
-            async for kind, value in self.files_agent.run(payload):
-                if kind == "done":
-                    got = value
-                else:
-                    yield kind, value
-        if web and not command and (self.fetch or self.searcher is not None):
-            async for kind, value in self.agent.run(payload, search=not builtin):
+        elif folder or (web and (self.fetch or self.searcher is not None)):
+            # One agent, with the tools that are on: the web, the folder, or both.
+            async for kind, value in self.agent.run(
+                payload, search=not builtin, web=web, files=self.files if folder else None
+            ):
                 if kind == "status":
                     yield "status", value
                 else:
-                    got = got.then(value)
+                    got = value
         numbered = got.sources
         searches = list(got.searches)
         payload = {**payload, **got.payload()}

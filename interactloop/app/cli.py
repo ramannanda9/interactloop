@@ -34,7 +34,7 @@ def build_conversation(
     config: SearchConfig | None = None,
     root: Path | None = None,
 ) -> tuple[Conversation, str | None]:
-    """`root`: the folder the files agent may look through (None: no local files)."""
+    """`root`: the folder the lookup agent may look through (None: no local files)."""
     responder, label = None, None
     config = config or SearchConfig()
     if not web_search:
@@ -186,6 +186,9 @@ def describe_web(convo: Conversation) -> str:
     if d["sources"] and getattr(r, "search_model", None):
         search += f" (agent: {r.search_model})"
     search += ", reads links" if d["fetch"] else ""
+    search += (
+        " (and a browser for pages built by JavaScript)" if getattr(r, "browser", None) else ""
+    )
     return search + (f"; files: {d['folder']}" if d.get("folder") else "")
 
 

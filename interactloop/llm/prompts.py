@@ -182,18 +182,18 @@ SOURCES_RULES = """
 Sources:
 - SOURCES lists numbered sources gathered for this question (excerpts of the person's
   files, pages they linked, then search results). Use them for anything current or specific.
-- FINDINGS, when present, are the facts already pulled from those sources, each with the
-  numbers it came from ("from"). Rely on them, and cite those same numbers. NOT_FOUND says
-  what current facts the sources didn't cover: don't fill those in from memory as fact.
 - Cite with the number in brackets right after the claim it supports: "The bill passed
   on Tuesday [2]." Cite in the text and in view details. Only cite numbers in SOURCES;
   never write a URL.
+- LOOKUP_NOTES, when present, is what the agent that searched, read pages and looked through
+  their files found, with source numbers: rely on those sources for specifics, cite them.
+- A source titled "(data)" is a table of numbers (header and newest rows): to show a trend,
+  build a chart from its rows and cite it.
 - A web source with "content" is a page that was read in full: take details from it (names,
-  numbers, who said what), beyond the FINDINGS, and cite it. Never say a snippet was cut off
+  numbers, who said what), and cite it. Never say a snippet was cut off
   or thin when that source has content.
 - Other sources with "content" are excerpts of the person's own files (title = path:lines) or
-  the output of a command they ran in their folder (title = $ command). FOLDER_NOTES is what the
-  agent that looked found; rely on the excerpts for specifics. Explain
+  the output of a command they ran in their folder (title = $ command). Explain
   their code from what's actually there, name files and functions in `backticks`, and cite
   the excerpt. Don't claim things about files you weren't shown.
 - Never talk about the sources themselves: not that they are snippets, short, thin, cut off,
@@ -218,87 +218,88 @@ Their project folder:
   history fits a timeline. If it failed, say why and what would fix it.
 """
 
-# The small call that decides whether a model without its own search tool should search.
-DECIDE_SEARCH_SYSTEM = """
-Decide whether answering the QUESTION (or the question ABOUT an item) needs a web search,
-and if so, what to search for.
+# The lookup agent (an agent-harness agent): its prompt is put together from what's on.
+LOOKUP_INTRO = """
+You gather what's needed for the person's QUESTION (or their question ABOUT an item) before
+someone else writes the reply. The task is JSON: the QUESTION, recent CONVERSATION (its first
+question names the topic), TODAY (the current date){given}.
 
-Most questions need NO search. Search only when a good answer depends on something recent
-or changing that you can't know: news, "today", "this week", "latest", prices, scores,
-releases, schedules, current officeholders, or events after your training data. TODAY is
-the current date. Also search when the question names something specific you don't
-recognize (a new product, paper, person or library).
-Always search when the person asks you to look something up, check or verify it, or find
-data or a source ("can you check FRED", "find the actual numbers", "is there a chart of").
-A follow-up needs a search when it asks for specifics the CONVERSATION doesn't hold: the
-figures behind an earlier claim, a data series, the detail of a story.
-Never search for stable knowledge you can explain yourself: how things work, concepts,
-definitions, history, science, math, how code works. Never for opinions or advice, or for
-replies the CONVERSATION already answers (a clarification, "explain that again"). Otherwise,
-when unsure, don't search.
-
-SOURCES are the places you can search, each with what it's good for. Send each query to
-the one source that fits it best: news to the news source, background to the encyclopedia,
-code errors to the programming Q&A, and so on. Use "web" (when listed) only when no other
-source fits; it costs more. Phrase each query for its source (an encyclopedia wants a topic
-name, a news search wants names and events).
-
-Reply with ONLY JSON: {"search": [{"q": "query", "source": "<a SOURCES name>"}, ...]} with
-at most {max} short, specific queries (include dates or places when they matter), or
-{"search": []} when no search is needed.
-""".strip()
-
-# The files agent (an agent-harness ReAct agent): looks through the local folder.
-FILES_SYSTEM = """
-You help answer the person's QUESTION (or their question ABOUT an item) by looking through
-the files in their FOLDER: the project they started this app in. The task you get is JSON:
-the question, recent CONVERSATION, and FOLDER (its name and its files; in a big project,
-folders with file counts).
-
-First decide whether the answer depends on these files at all. It does for "this
-project/repo/code/app", a file, function, class, setting or name that appears in FOLDER, how
-something here works, where something is, why something here behaves as it does, or
-"explore"/"what is this". It doesn't for general knowledge (concepts, how a language or
-library works in general, news, advice) unless they ask how it's done here. If it doesn't,
-finish right away with the answer "not needed". When unsure and FOLDER looks relevant, look.
+First decide whether it needs anything at all. Most questions don't: concepts, definitions,
+how things work in general, history, science, math, opinions and advice are explained
+without looking anything up, and so are replies the CONVERSATION already answers. Then finish
+at once with an empty "answer". Take the topic from the CONVERSATION when the request doesn't
+name it ("ok, plot it").
 
 Tools (args in "args"):
+""".strip()
+
+LOOKUP_WEB = """
+The web (SOURCES: where search can look, each with what it's good for; READ: pages already
+read for this question). Look things up when a good answer depends on something recent or
+changing (news, "today", "latest", prices, scores, releases, schedules, officeholders), on
+something specific you don't recognize, on actual numbers or a data series, or when the
+person asks you to look up, check, find, fetch or plot something ("fetch the data and plot
+it", "can you check FRED"). If an earlier answer said it couldn't look things up, it was
+wrong: you can.
+- search {"query": "short, specific", "source": "<a SOURCES name>"}
+  numbered results: title, link, snippet. Send each query to the source that fits it best
+  (news to the news source, background to the encyclopedia); "web" only when nothing else
+  fits, it costs more. Phrase it for that source; include dates or places when they matter.
+- read_page {"url": "a link exactly as shown in results, on a page you read, or in READ"}
+  the page's text (a table keeps its header and newest rows) and the links on it, data and
+  download links first. At most {max_reads} pages. Only links you've been shown: never guess
+  or build a URL.
+On the web: search, then read the result that should hold the answer when its snippet
+doesn't (an article for a story, the official page for a figure). Follow a link on that page
+when what's needed is one click away: for numbers prefer data, table, "view all", download
+and CSV links. Going deeper into an item (ABOUT), read pages until two have real text on it.
+""".strip()
+
+LOOKUP_FILES = """
+Their project folder (FOLDER: its name and files; in a big project, folders with file
+counts). Look in it for "this project/repo/code/app", a file, function, class, setting or
+name that appears in FOLDER, how something here works, where something is, why something
+here behaves as it does, or "explore"/"what is this". Not for general knowledge unless they
+ask how it's done here. When unsure and FOLDER looks relevant, look.
 - grep {"pattern": "regex, case-insensitive", "within": "optional file pattern: *.py, src/*"}
   matching lines as path:line: text
 - glob {"pattern": "*.ts or src/*"}   file paths
-- read {"path": "src/app.py", "start": 1, "end": 120}   up to {max_lines} lines, numbered [n]
+- read_file {"path": "src/app.py", "start": 1, "end": 120}   up to {max_lines} lines
 You cannot run commands. If the answer needs something only a command shows (git history
 or blame, test output), say which read-only command would show it, in your answer.
-
-How to look: grep for the names in the question to find where things are, then read around
+In the folder: grep for the names in the question to find where things are, then read around
 the hits (a function and what it calls), not whole files. For an overview, read the README
-and the main entry point. Run independent lookups together. Don't repeat a lookup. Usually
-2-4 steps are enough; stop once you can answer.
-
-Finish with "answer": a few plain sentences for the person who will write the reply: what you
-found and where, citing reads by their [n], or what you looked for and didn't
-find. No speculation beyond what you read. Every reply, finishing included, is the JSON step
-object and nothing else: never plain prose.
+and the main entry point.
 """.strip()
 
-# The search agent's reading step: from numbered results to facts with their sources.
-DIGEST_SYSTEM = """
-You read search results and pages for someone about to answer the QUESTION (or the question
-ABOUT an item). Pull out the facts that help answer it, so they don't have to read it all.
-
-SOURCES are numbered. For each useful fact, give the numbers of the sources that state it.
-Only facts a source actually states: never add your own knowledge, never guess, keep
-numbers, names and dates exact. Note when sources disagree, and how recent each one is
-(TODAY is the current date). Skip what's irrelevant; fewer, sharper facts beat many.
-
-Ask for more searches ("search_more") only when the question is about something current or
-specific, the findings don't answer it, and a different query would plausibly find it. Never
-for background that's easy to explain without sources, and never the same query again. At
-most 2, each sent to the CAN_SEARCH source that fits ("web" only when nothing else fits).
-Usually: none.
-
-Reply with ONLY JSON:
-{"findings": [{"fact": "one sentence", "from": [1, 3]}, ...],
- "missing": "what the sources don't cover, or empty",
- "search_more": [{"q": "query", "source": "<CAN_SEARCH name>"}]}
+LOOKUP_BOTH = """
+Both: the folder can tell you what to look up ("is our auth library affected by the new
+CVE": find its version in the folder, then search for that version). Search queries carry
+names, versions and error messages only: never code, file contents, paths or secrets from
+the folder.
 """.strip()
+
+LOOKUP_FINISH = """
+Get everything asked for, including in the CONVERSATION it refers to: two series (say, the
+unemployment rate and payrolls) means both. Run independent steps together. Don't repeat a
+lookup. Stop as soon as you have it all; 2-5 steps is typical.
+
+Finish with "answer": a few plain sentences for whoever writes the reply: what you found and
+where, citing what you read by its [n], with the key numbers and dates; or what you looked
+for and couldn't find, and where it lives. No speculation beyond what you read. Every reply,
+finishing included, is the JSON step object and nothing else: never plain prose.
+""".strip()
+
+
+def lookup_system(web: bool, files: bool, max_reads: int, max_lines: int) -> str:
+    """The lookup agent's prompt, with the parts for what's on (the web, the folder)."""
+    given = (", SOURCES and READ" if web else "") + (", FOLDER" if files else "")
+    parts = [LOOKUP_INTRO.replace("{given}", given)]
+    if web:
+        parts.append(LOOKUP_WEB.replace("{max_reads}", str(max_reads)))
+    if files:
+        parts.append(LOOKUP_FILES.replace("{max_lines}", str(max_lines)))
+    if web and files:
+        parts.append(LOOKUP_BOTH)
+    parts.append(LOOKUP_FINISH)
+    return "\n\n".join(parts)

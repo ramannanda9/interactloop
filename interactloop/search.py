@@ -5,14 +5,20 @@ whatever the person configured (see `interactloop.settings`): any MCP server wit
 tool, or a built-in keyless one (GDELT for news, Wikipedia). MCP servers answer in many
 shapes, so `parse_results` accepts JSON lists, objects that wrap them, and plain text.
 
-Pages are read with agent-harness's HTTPFetch (http/https only, size-capped) and reduced
-to text. Nothing here decides *whether* to search; the responder does.
+Pages are read with `SafeFetch` (http/https only, size-capped, and never this machine or
+the local network, checked on every redirect) and reduced to text plus the links on them,
+download and data links first. A table (CSV) keeps its header and newest rows. A page built
+by JavaScript can be read by a browser instead, when one is configured (`BrowserReader`,
+any MCP server like Playwright's). Nothing here decides *whether* to search; the responder
+does.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import html
+import ipaddress
 import json
 import logging
 import re
@@ -21,7 +27,7 @@ import time
 from collections.abc import Callable
 from html.parser import HTMLParser
 from typing import Any, ClassVar, Protocol
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urldefrag, urljoin, urlparse
 from xml.etree import ElementTree
 
 from interactloop.settings import SearchConfig, SourceConfig
@@ -33,6 +39,9 @@ SOURCE_TIMEOUT = 6.0  # a slow source shouldn't hold up the answer; it becomes a
 MAX_SNIPPET = 400
 MAX_PAGE_TEXT = 6000
 MAX_PAGES = 2  # links read per question
+MAX_LINKS = 30  # links listed per page read
+MAX_PAGE_BYTES = 512 * 1024
+MAX_HOPS = 5  # redirects followed
 USER_AGENT = "interactloop (local research assistant)"
 
 Result = dict[str, str]
@@ -95,6 +104,118 @@ class MCPSearch:
         if self._conn is not None:
             await self._conn.close()
             self._conn = None
+
+
+class BrowserReader:
+    """Reads a page in a real browser, through an MCP server like Playwright's: for pages
+    that JavaScript builds, which a plain download sees almost empty. It only navigates and
+    reads what's shown (no clicking, typing or downloads). Run it isolated (a throwaway
+    profile: no cookies, no logins), e.g. `npx @playwright/mcp --headless --isolated`.
+    Callers check a link with `check_public` before handing it over."""
+
+    NAVIGATE, SNAPSHOT = "browser_navigate", "browser_snapshot"
+
+    def __init__(self, cfg: SourceConfig) -> None:
+        self._cfg = cfg
+        self._conn: Any = None
+        self._tools: dict[str, Any] = {}
+        self._lock = asyncio.Lock()
+
+    async def _connect(self) -> None:
+        from tools.mcp import MCPServerConnection  # agent-harness[mcp]
+
+        if self._cfg.url:
+            from tools.mcp.auth import StreamableHttpServerParams
+
+            params: Any = StreamableHttpServerParams(url=self._cfg.url, headers=self._cfg.headers)
+        else:
+            import os
+            import tempfile
+
+            from mcp import StdioServerParameters
+
+            cmd = list(self._cfg.command or [])
+            if "@playwright/mcp" in " ".join(cmd) and not any(
+                c.startswith("--output-dir") for c in cmd
+            ):  # its snapshot files go to a temp folder, not wherever the app was started
+                cmd.append(f"--output-dir={tempfile.gettempdir()}/interactloop-browser")
+            params = StdioServerParameters(
+                command=cmd[0], args=cmd[1:], env={**os.environ, **self._cfg.env}
+            )
+        conn = MCPServerConnection(params, server_name="browser")
+        await conn.connect()
+        self._tools = {t.name: t for t in conn.tools}
+        if self.NAVIGATE not in self._tools or self.SNAPSHOT not in self._tools:
+            await conn.close()
+            raise RuntimeError(
+                f"the browser server needs {self.NAVIGATE} and {self.SNAPSHOT} tools"
+            )
+        self._conn = conn
+
+    async def read(self, url: str) -> Result:
+        """`{"url", "title", "snippet", "links"}` from the page as the browser shows it."""
+        async with self._lock:  # one page at a time: it's one browser tab
+            if self._conn is None:
+                await self._connect()
+            nav = str(await self._tools[self.NAVIGATE].execute(url=url))
+            snap = str(await self._tools[self.SNAPSHOT].execute())
+        return snapshot_page(snap, fallback_url=url, extra=nav)
+
+    async def close(self) -> None:
+        if self._conn is not None:
+            with contextlib.suppress(Exception):
+                await self._conn.close()
+            self._conn = None
+
+
+_SNAP_LINE = re.compile(r'^(\s*)- (?:(\w[\w-]*)(?: "((?:[^"\\]|\\.)*)")?[^:]*:?\s*(.*))$')
+
+
+def snapshot_page(snapshot: str, fallback_url: str, extra: str = "") -> Result:
+    """A browser's accessibility snapshot (Playwright MCP's YAML) as page text and links."""
+    meta = snapshot + "\n" + extra
+    url = (re.search(r"Page URL: (\S+)", meta) or [None, fallback_url])[1]
+    title = (re.search(r"Page Title: (.+)", meta) or [None, ""])[1].strip()
+    body = snapshot.split("```yaml", 1)[-1].split("```", 1)[0]
+    lines: list[str] = []
+    links: list[tuple[str, str]] = []
+    pending: str | None = None  # a link's name, waiting for its /url line
+    for raw in body.split("\n"):
+        if raw.strip().startswith("- /url:"):
+            if pending is not None:
+                links.append((raw.split("/url:", 1)[-1].strip().strip('"'), pending))
+                pending = None
+            continue
+        m = _SNAP_LINE.match(raw)
+        if not m:
+            continue
+        role, name, rest = m.group(2) or "", (m.group(3) or "").replace('\\"', '"'), m.group(4)
+        if role == "link":
+            pending = name
+        if role in ("img", "separator", "banner", "navigation", "contentinfo"):
+            continue
+        value = rest.strip().strip('"') if rest and not rest.startswith("[") else ""
+        text = name or (
+            value if role in ("text", "generic", "cell", "paragraph", "heading") else ""
+        )
+        text = re.sub(r"\s+", " ", text).strip()
+        if text and (not lines or lines[-1] != text):
+            lines.append(text)
+    page_links = []
+    seen: set[str] = set()
+    for href, name in links:
+        full = urldefrag(urljoin(url, href))[0]
+        if urlparse(full).scheme in ("http", "https") and full not in seen and full != url:
+            seen.add(full)
+            page_links.append({"text": name.strip()[:80] or _link_name(full), "url": full})
+    data = [lk for lk in page_links if _is_data_link(lk["text"], lk["url"])]
+    rest_links = [lk for lk in page_links if lk not in data]
+    return {
+        "url": url,
+        "title": title or url,
+        "snippet": head_and_tail("\n".join(lines)),
+        "links": (data + rest_links)[:MAX_LINKS],  # type: ignore[dict-item]
+    }
 
 
 class GdeltSearch:
@@ -473,30 +594,226 @@ def links_in(text: str) -> list[str]:
     return seen[:MAX_PAGES]
 
 
-async def read_page(url: str, fetcher: Any = None) -> Result:
-    """The page as text: `{"url", "title", "snippet"}` (snippet = its text, capped).
-    Raises on non-http(s) URLs, network errors and non-text responses."""
-    if urlparse(url).scheme not in ("http", "https"):
-        raise ValueError(f"only http(s) links can be read: {url}")
-    if fetcher is None:
-        from tools.builtin.http_fetch import HTTPFetch  # agent-harness, size-capped GET
+class BlockedURL(ValueError):
+    """A link the app won't open on its own: not http(s), or this machine or local network."""
 
-        fetcher = HTTPFetch(max_bytes=512 * 1024)
+
+_LOCAL_NAMES = (".localhost", ".local", ".internal", ".lan", ".home.arpa")
+
+
+async def check_public(url: str) -> None:
+    """BlockedURL unless `url` is http(s) on a public address. Pages can point anywhere,
+    so a link they hand the model must not reach 127.0.0.1, the router or the LAN."""
+    parts = urlparse(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise BlockedURL(f"only http(s) links can be read: {url}")
+    host = parts.hostname.lower().rstrip(".")
+    if host == "localhost" or host.endswith(_LOCAL_NAMES):
+        raise BlockedURL(f"{host} is on this machine or its network")
+    try:
+        addrs = {ipaddress.ip_address(host)}
+    except ValueError:
+        try:
+            infos = await asyncio.get_running_loop().getaddrinfo(host, parts.port or 443)
+        except OSError as exc:
+            raise BlockedURL(f"{host} can't be found") from exc
+        addrs = {ipaddress.ip_address(info[4][0].split("%")[0]) for info in infos}
+    for ip in addrs:
+        if not ip.is_global or ip.is_multicast:
+            raise BlockedURL(f"{host} is on this machine or its network")
+
+
+class SafeFetch:
+    """GET a page the way a reader should: public http(s) only (every redirect checked),
+    size-capped, no cookies kept. Same result shape as agent-harness's HTTPFetch."""
+
+    def __init__(self, max_bytes: int = MAX_PAGE_BYTES, timeout: float = 15.0) -> None:
+        self._max_bytes = max_bytes
+        self._timeout = timeout
+
+    async def execute(self, url: str, timeout_seconds: float | None = None) -> dict[str, Any]:
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=timeout_seconds or self._timeout,
+                follow_redirects=False,  # each hop is checked before it's followed
+                # httpx's own User-Agent: some sites (FRED) stall on ones they don't know.
+            ) as client:
+                for _ in range(MAX_HOPS + 1):
+                    await check_public(url)
+                    async with client.stream("GET", url) as resp:
+                        if resp.is_redirect and resp.headers.get("location"):
+                            url = urljoin(url, resp.headers["location"])
+                            continue
+                        body, truncated = b"", False
+                        async for chunk in resp.aiter_bytes():
+                            body += chunk
+                            if len(body) > self._max_bytes:
+                                body, truncated = body[: self._max_bytes], True
+                                break
+                        return {
+                            "status": resp.status_code,
+                            "content_type": resp.headers.get("content-type", ""),
+                            "body": body.decode(resp.encoding or "utf-8", "replace"),
+                            "truncated": truncated,
+                            "url": str(resp.url),
+                        }
+                return {"error": "too many redirects"}
+        except BlockedURL as exc:
+            return {"error": str(exc)}
+        except Exception as exc:  # noqa: BLE001 — a page that can't be read is an error result
+            return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+_TABLE_TYPES = ("text/csv", "application/csv", "text/tab-separated-values", "text/tsv")
+
+
+async def read_page(url: str, fetcher: Any = None) -> Result:
+    """The page as text: `{"url", "title", "snippet", "links"?, "table"?}`. `snippet` is its
+    text, capped; for a table (CSV/TSV), its header and newest rows. `links`: what the page
+    links to, as [{"text", "url"}], download and data links first.
+    Raises on links that aren't public http(s), network errors and non-text responses."""
+    if fetcher is None:
+        await check_public(url)
+        fetcher = SafeFetch()
+    elif urlparse(url).scheme not in ("http", "https"):
+        raise BlockedURL(f"only http(s) links can be read: {url}")
     got = await fetcher.execute(url=url)
     if "error" in got:
         raise RuntimeError(got["error"])
     if got.get("status", 200) >= 400:
         raise RuntimeError(f"HTTP {got['status']}")
-    kind = got.get("content_type", "")
+    final = got.get("url") or url
+    kind = got.get("content_type", "").split(";")[0].strip().lower()
     body = got.get("body", "")
+    path = urlparse(final).path.lower()
+    links: list[dict[str, str]] = []
+    if kind in _TABLE_TYPES or (
+        not kind.startswith("text/html") and path.endswith((".csv", ".tsv"))
+    ):
+        text = table_tail(body, MAX_PAGE_TEXT)
+        return {"url": final, "title": _table_title(final), "snippet": text, "table": "yes"}
     if "html" in kind or body.lstrip()[:15].lower().startswith(("<!doctype", "<html")):
         title, text = html_to_text(body)
-    elif kind.startswith(("text/", "application/json")) or not kind:
+        links = html_links(body, final)
+    elif kind.startswith("text/") or kind in ("application/json", "application/xml") or not kind:
         title, text = "", body
     else:
         raise RuntimeError(f"not a text page ({kind})")
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    return {"url": got.get("url") or url, "title": title or url, "snippet": text[:MAX_PAGE_TEXT]}
+    out: Result = {"url": final, "title": title or final, "snippet": head_and_tail(text)}
+    if links:
+        out["links"] = links  # type: ignore[assignment]
+    return out
+
+
+def head_and_tail(text: str, limit: int = MAX_PAGE_TEXT) -> str:
+    """A long page's beginning and end: what it is, and (for pages that grow at the bottom,
+    like a table of observations) the newest part."""
+    if len(text) <= limit:
+        return text
+    head = text[: limit * 3 // 5].rsplit("\n", 1)[0]
+    tail = text[-(limit - len(head) - 30) :].split("\n", 1)[-1]
+    return f"{head}\n…(middle of the page not shown)…\n{tail}"
+
+
+def table_tail(text: str, limit: int) -> str:
+    """A table's header and as many of its last rows as fit: data series grow at the end,
+    so the newest rows are the ones that matter."""
+    lines = [ln for ln in text.replace("\r\n", "\n").split("\n") if ln.strip()]
+    if not lines:
+        return ""
+    header, rows = lines[0], lines[1:]
+    kept: list[str] = []
+    room = limit - len(header) - 40
+    for row in reversed(rows):
+        if room - len(row) - 1 < 0:
+            break
+        kept.append(row)
+        room -= len(row) + 1
+    kept.reverse()
+    skipped = len(rows) - len(kept)
+    note = [f"…({skipped} earlier rows not shown)"] if skipped else []
+    return "\n".join([header, *note, *kept])
+
+
+def _table_title(url: str) -> str:
+    parts = urlparse(url)
+    name = parts.path.rsplit("/", 1)[-1] or parts.hostname or url
+    return f"{name}{'?' + parts.query if parts.query else ''} (data) · {parts.hostname}"
+
+
+_DATA_LINK = re.compile(
+    r"\b(csv|tsv|xlsx?|json|download|data|dataset|table|api|export)\b|\.(csv|tsv|xlsx?|json)\b",
+    re.IGNORECASE,
+)
+
+
+def html_links(body: str, base: str) -> list[dict[str, str]]:
+    """Links on the page as [{"text", "url"}]: absolute, http(s), no same-page anchors, each
+    once; download and data links first (that's usually what a reader goes looking for)."""
+    parser = _Links()
+    try:
+        parser.feed(body)
+    except Exception:  # noqa: BLE001 — a page this broken just has no links
+        return []
+    here = urldefrag(base)[0]
+    seen: set[str] = set()
+    data, other = [], []
+    for href, text in parser.links:
+        url = urldefrag(urljoin(base, href.strip()))[0]
+        if urlparse(url).scheme not in ("http", "https") or url == here or url in seen:
+            continue
+        seen.add(url)
+        text = re.sub(r"\s+", " ", text).strip()[:80] or _link_name(url)
+        (data if _is_data_link(text, url) else other).append({"text": text, "url": url})
+    return (data + other)[:MAX_LINKS]
+
+
+def _is_data_link(text: str, url: str) -> bool:
+    """A download or data link, by its words and its path (not its host: data.gov's
+    "About" page isn't data)."""
+    parts = urlparse(url)
+    return bool(_DATA_LINK.search(f"{text} {parts.path} {parts.query}"))
+
+
+def _link_name(url: str) -> str:
+    """A name for a link that has no text: the last part of its path, or its host."""
+    parts = urlparse(url)
+    return (parts.path.rstrip("/").rsplit("/", 1)[-1] or parts.hostname or url)[:80]
+
+
+class _Links(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.links: list[tuple[str, str]] = []
+        self._href: str | None = None
+        self._text: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag: str, attrs: Any) -> None:
+        if tag in ("script", "style", "template"):
+            self._skip += 1
+        elif tag == "a":
+            href = dict(attrs).get("href") or ""
+            self._href = (
+                href if href and not href.startswith(("#", "javascript:", "mailto:")) else None
+            )
+            self._text = []
+        elif tag == "img" and self._href is not None:
+            self._text.append(dict(attrs).get("alt") or "")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("script", "style", "template"):
+            self._skip = max(0, self._skip - 1)
+        elif tag == "a" and self._href is not None:
+            self.links.append((self._href, " ".join(self._text)))
+            self._href = None
+
+    def handle_data(self, data: str) -> None:
+        if self._href is not None and not self._skip:
+            self._text.append(data)
 
 
 class _Text(HTMLParser):
@@ -512,6 +829,7 @@ class _Text(HTMLParser):
         self.parts: list[str] = []
         self.title = ""
         self._skip = 0
+        self._pre = 0
         self._in_title = False
 
     def handle_starttag(self, tag: str, attrs: Any) -> None:
@@ -519,10 +837,16 @@ class _Text(HTMLParser):
             self._skip += 1
         elif tag == "title":
             self._in_title = True
+        elif tag in ("td", "th"):
+            self.parts.append(" | ")  # a table row stays one line: "2026-11-01 | 159209"
         elif tag in self.BLOCK:
             self.parts.append("\n")
+        if tag == "pre":
+            self._pre += 1
 
     def handle_endtag(self, tag: str) -> None:
+        if tag == "pre":
+            self._pre = max(0, self._pre - 1)
         if tag in self.SKIP:
             self._skip = max(0, self._skip - 1)
         elif tag == "title":
@@ -533,14 +857,16 @@ class _Text(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._in_title:
             self.title += data
-        elif not self._skip:
-            self.parts.append(data)
+        elif not self._skip:  # line breaks come from the tags, except in <pre>
+            self.parts.append(data if self._pre else re.sub(r"\s+", " ", data))
 
 
 def html_to_text(html: str) -> tuple[str, str]:
     parser = _Text()
     parser.feed(html)
-    lines = (re.sub(r"[ \t\r\f\v]+", " ", ln).strip() for ln in "".join(parser.parts).split("\n"))
+    lines = (
+        re.sub(r"[ \t\r\f\v]+", " ", ln).strip(" |") for ln in "".join(parser.parts).split("\n")
+    )
     text = "\n".join(ln for ln in lines if ln)
     return re.sub(r"\s+", " ", parser.title).strip(), text
 

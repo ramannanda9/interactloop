@@ -41,12 +41,29 @@ Nothing leaves your machine for this unless one of these applies:
 - **Going deeper reads the articles.** A first answer works from search results (headlines
   and snippets), so it stays quick. "Go deeper" on an item opens the pages that item cites
   (two at most) and answers from their full text.
+- **Questions about data follow links.** "Chart payrolls from FRED", "fetch the data and
+  plot it": the lookup agent searches, reads the best result and follows its links (a "View
+  all" table, a CSV download) to the actual numbers, then the answer charts them. It opens
+  only links it was shown (in results, on pages it read, or in your question), never this
+  machine or your local network, at most 4 pages. A table keeps its header and newest rows.
+- **A browser, if you want one,** reads pages that JavaScript builds (dashboards, app-like
+  sites), which a plain download sees almost empty. It's only used when a download comes back
+  nearly empty, and only navigates and reads (no clicks, typing or downloads):
+
+  ```toml
+  [search.browser]
+  mcp = "npx @playwright/mcp --headless --isolated"   # a throwaway profile: no cookies
+  ```
 - **The model's own search** is used when it has one: Anthropic models (`anthropic`,
   `claude-code`) with agent-harness 0.15 or later. Billed by Anthropic per search.
-- **Search sources you configure** are used by any other model. One small call decides
-  whether a question needs a search and what to search for; the results are numbered for
-  the answer, and only numbers that match a real result are kept, so links are never
-  invented. A source that fails or times out is reported to the model, not to you as an error.
+- **Search sources you configure** are used by any other model, through a lookup agent (an
+  agent-harness agent, on a small model when there is one) with two tools: `search` (your
+  sources; MCP servers connect through the harness's MCP client) and `read_page` (a page and
+  its links), plus the folder tools when a folder is open. It decides for itself whether a question needs the web: most don't, and are
+  answered after one quick step. What it read is numbered for the answer, and only numbers
+  that match a real source are kept, so links are never invented. A source that fails is
+  reported to the model, not to you as an error; if the lookup itself fails, the answer
+  says so.
 
 With no config file, there are no search sources: only pasted links and the model's own
 search. Add sources in `~/.interactloop/config.toml`:
@@ -107,11 +124,13 @@ Start it inside a project and answers can look through that folder:
 cd ~/dev/myproject && interactloop serve     # or: interactloop serve --root ~/dev/myproject
 ```
 
-Ask "how does auth work here?" or "explore this" and the files agent looks through the folder
-before the answer: an agent-harness ReAct agent on the same small model as search, with three
-read-only tools (`grep`, `glob`, `read`). The answer cites the lines it read
-(`src/auth.py:10-60`), and a citation opens the file at those lines. Questions that aren't
-about the folder ("what's a mutex?") don't read anything.
+Ask "how does auth work here?" or "explore this" and the lookup agent looks through the folder
+before the answer, with three read-only tools (`grep`, `glob`, `read_file`). It's the same
+agent that searches the web, so one question can use both: "is our auth library affected by
+the new CVE?" finds the version here, then searches for it (queries carry names and versions,
+never your code). The answer cites the lines it read (`src/auth.py:10-60`), and a citation
+opens the file at those lines. Questions that aren't about the folder ("what's a mutex?")
+don't read anything.
 
 **Commands are yours to run.** Start a message with `!` and it runs in the folder:
 

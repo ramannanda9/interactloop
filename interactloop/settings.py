@@ -21,6 +21,9 @@ skipped with a note.
     env = { BRAVE_API_KEY = "$BRAVE_API_KEY" }
     tool = "brave_web_search"                       # optional: which of its tools searches
 
+    [search.browser]     # optional: read pages built by JavaScript with a real browser
+    mcp = "npx @playwright/mcp --headless --isolated"   # any MCP server like Playwright's
+
     [[search.sources]]   # paid: only when the free sources below don't fit or find nothing
     name = "linkup"
     when = "fallback"
@@ -84,6 +87,9 @@ class SearchConfig:
     # on the answer's provider. "<provider>:<model>": any provider agent-harness supports.
     model: str = "auto"
     sources: list[SourceConfig] = field(default_factory=list)
+    # A browser (an MCP server like Playwright's) for pages a plain download can't read
+    # because JavaScript builds them. None: pages are only downloaded.
+    browser: SourceConfig | None = None
     warnings: list[str] = field(default_factory=list)  # sources skipped, and why
 
     @property
@@ -123,6 +129,18 @@ def parse_search(raw: dict[str, Any], where: str = "config") -> SearchConfig:
         max_searches=max_searches,
         fetch=bool(raw.get("fetch", True)),
     )
+    if raw.get("browser"):
+        browser = raw["browser"]
+        if not isinstance(browser, dict) or not browser.get("mcp"):
+            raise ConfigError(f"{where}: search.browser needs `mcp` (a command or a URL)")
+        source = _source({**browser, "name": "browser"}, f"{where}: search.browser")
+        missing = sorted(_unset(source))
+        if missing:
+            names_ = ", ".join(f"${m}" for m in missing)
+            cfg.warnings.append(f"search.browser skipped: {names_} not set")
+        else:
+            _expand_source(source)
+            cfg.browser = source
     names: set[str] = set()
     for i, src in enumerate(raw.get("sources") or []):
         here = f"{where}: search.sources[{i}]"

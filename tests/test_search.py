@@ -1,9 +1,10 @@
-"""Looking things up for any model: settings, sources, page reading, the decide step,
+"""Looking things up for any model: settings, sources, page reading, the lookup agent,
 grounded citations, and the per-conversation web toggle."""
 
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 
 import pytest
@@ -270,43 +271,6 @@ def _generic(llm, source, **kw) -> HarnessResponder:
     return HarnessResponder(llm, search=WebSearch(cfg, [source]), config=cfg, **kw)
 
 
-def test_no_search_when_the_model_says_so_or_the_decision_is_garbled(store) -> None:  # noqa: F811
-    source = FakeSource("news")
-    llm = StreamingLLM(
-        '{"search": []}',
-        reply("A vaccine trains memory cells.", STEPS),
-        "not json at all",
-        reply("Still fine.", {"followups": []}),
-    )
-    convo = Conversation(store, _generic(llm, source))
-    collect(convo, run_input())
-    collect(convo, run_input(thread="t2", message="Latest rates?"))
-    assert source.queries == []
-    assert "SOURCES" not in json.loads(llm.calls[-1]["messages"][0]["content"])
-    assert store.get("t2")["turns"][0]["say"] == "Still fine."
-
-
-def test_queries_are_capped_and_deduplicated(store) -> None:  # noqa: F811
-    source = FakeSource("news")
-    llm = StreamingLLM(
-        '{"search": ["a", "a", " b ", "c", "d"]}', reply("Nothing found.", {"followups": []})
-    )
-    cfg = SearchConfig(max_searches=2)
-    collect(Conversation(store, _generic(llm, source, config=cfg)), run_input())
-    assert source.queries == ["a", "b"]
-    assert "at most 2" in llm.calls[0]["system"]
-
-
-def test_a_failed_source_is_told_to_the_model_not_the_person_as_an_error(store) -> None:  # noqa: F811
-    llm = StreamingLLM(
-        '{"search": ["x"]}', reply("Couldn't check today's news.", {"followups": []})
-    )
-    events = collect(Conversation(store, _generic(llm, FakeSource("news", fail=True))), run_input())
-    assert events[-1].type.value == "RUN_FINISHED"
-    assert json.loads(llm.calls[1]["messages"][0]["content"])["SOURCE_NOTES"] == ["news failed"]
-    assert "sources" not in store.get("t1")["turns"][0]
-
-
 def test_an_unreadable_link_is_a_note(store) -> None:  # noqa: F811
     llm = StreamingLLM(reply("I couldn't open that page.", {"followups": []}))
     convo = Conversation(store, HarnessResponder(llm, fetcher=FakeFetch({})))
@@ -478,19 +442,49 @@ def test_built_sources_know_what_they_are_for() -> None:
         parse_search({"sources": [{"name": "a", "kind": "arxiv", "when": "sometimes"}]})
 
 
-# ── the search agent: plans, searches and reads on its own (small) model ─────
+# ── the lookup agent: decides, searches and reads, on its own (small) model ─────
 
 
-class AgentLLM:
-    """The search agent's model: answers plan/digest calls from a queue, never streams."""
+# The agents run on agent-harness (>= 0.15, for the approver hook). CI installs only
+# the dev extra until that release is on PyPI; these tests run wherever the harness is.
+needs_harness = pytest.mark.skipif(
+    importlib.util.find_spec("harness") is None, reason="agent-harness not installed"
+)
 
-    def __init__(self, *replies) -> None:
-        self.replies = [r if isinstance(r, str) else json.dumps(r) for r in replies]
-        self.calls: list[dict] = []
+
+class ReactLLM:
+    """An agent's model: one queued ReAct step per call; records what it saw."""
+
+    def __init__(self, *steps) -> None:
+        self.steps = [s if isinstance(s, str) else json.dumps(s) for s in steps]
+        self.calls: list[list[dict]] = []
+        self.systems: list[str] = []  # the system prompt of each run (its first call)
+        self.last_usage = {"tokens_in": 100, "tokens_out": 20}
 
     async def complete(self, system, messages, **kwargs):
-        self.calls.append({"system": system, "brief": json.loads(messages[0]["content"])})
-        return {"text": self.replies.pop(0)}
+        if sum(m["role"] == "assistant" for m in messages) == 0:
+            self.systems.append(system)
+        self.calls.append(messages)
+        return {"text": self.steps.pop(0)}
+
+    def task(self, call: int = 0) -> dict:
+        return json.loads(next(m for m in self.calls[call] if m["role"] == "user")["content"])
+
+    def seen(self, call: int) -> str:
+        """Everything after the task in that call: the observations so far."""
+        return "\n".join(str(m["content"]) for m in self.calls[call][1:])
+
+
+def act(tool: str, **args) -> dict:
+    return {"thought": "look", "action": tool, "args": args}
+
+
+def acts(*pairs) -> dict:
+    return {"thought": "look", "actions": [{"tool": t, "args": a} for t, a in pairs]}
+
+
+def finish(answer: str) -> dict:
+    return {"thought": "done", "action": "finish", "answer": answer, "confidence": 0.9}
 
 
 def _agent(answer_llm, agent_llm, sources, **kw) -> HarnessResponder:
@@ -501,111 +495,9 @@ def _agent(answer_llm, agent_llm, sources, **kw) -> HarnessResponder:
     )
 
 
-def test_the_agent_searches_reads_and_hands_the_answer_a_digest(store) -> None:  # noqa: F811
-    source = FakeSource("news", {"india news this week": [_r(1), _r(2), _r(3)]})
-    agent = AgentLLM(
-        {"search": [{"q": "india news this week", "source": "news"}]},
-        {
-            "findings": [
-                {"fact": "Parliament passed the bill on Tuesday.", "from": [2]},
-                {"fact": "Invented.", "from": [9]},  # no source 9: dropped
-                {"fact": "Rains eased.", "from": ["3", 2]},
-            ],
-            "missing": "No word on the budget.",
-        },
-    )
-    answer = StreamingLLM(reply("The bill passed [2]. Rains eased [3] [9].", {"followups": []}))
-    convo = Conversation(store, _agent(answer, agent, [source]), clock=lambda: 1_764_720_000.0)
-    events = collect(convo, run_input(message="What's happening in India this week?"))
-
-    assert [c["brief"]["QUESTION"] for c in agent.calls] == [
-        "What's happening in India this week?"
-    ] * 2
-    assert "SOURCES" in agent.calls[1]["brief"] and agent.calls[1]["brief"]["SOURCES"][0]["snippet"]
-    assert len(answer.calls) == 1  # the answering model only answers
-    given = json.loads(answer.calls[0]["messages"][0]["content"])
-    assert given["FINDINGS"] == [
-        {"fact": "Parliament passed the bill on Tuesday.", "from": [2]},
-        {"fact": "Rains eased.", "from": [2, 3]},
-    ]
-    assert given["NOT_FOUND"] == "No word on the budget."
-    assert all("snippet" not in s for s in given["SOURCES"])  # the answer reads the digest
-    assert "FINDINGS" in answer.calls[0]["system"]
-
-    statuses = [d["value"] for d in deltas(events) if d["path"].endswith("/status")]
-    assert statuses == [
-        "Searching news for “india news this week”…",
-        "Reading n1.example, n2.example, n3.example…",  # opened at once; none loads here
-        "Reading 3 results…",
-    ]
-    turn = store.get("t1")["turns"][0]
-    assert turn["say"] == "The bill passed [2]. Rains eased [3]."
-    assert [s["n"] for s in turn["sources"]] == [2, 3]
-    assert turn["searches"] == ["india news this week"] and "status" not in turn
-
-
-def test_the_agent_searches_once_more_for_what_is_missing(store) -> None:  # noqa: F811
-    news = FakeSource("news", {"election": [_r(1)], "turnout figures": [_r(2)]})
-    agent = AgentLLM(
-        {"search": [{"q": "election", "source": "news"}]},
-        {
-            "findings": [{"fact": "Voting began.", "from": [1]}],
-            "missing": "turnout",
-            "search_more": [{"q": "turnout figures", "source": "news"}, {"q": "x"}, {"q": "y"}],
-        },
-        {
-            "findings": [
-                {"fact": "Voting began.", "from": [1]},
-                {"fact": "Turnout 60%.", "from": [2]},
-            ]
-        },
-    )
-    answer = StreamingLLM(reply("Voting began [1]; turnout was 60% [2].", {"followups": []}))
-    cfg = SearchConfig(max_searches=2)  # one used by the plan, one left for the second round
-    events = collect(Conversation(store, _agent(answer, agent, [news], config=cfg)), run_input())
-    assert news.queries == ["election", "turnout figures"]
-    statuses = [d["value"] for d in deltas(events) if d["path"].endswith("/status")]
-    assert statuses[3] == "Searching again: news for “turnout figures”…"
-    given = json.loads(answer.calls[0]["messages"][0]["content"])
-    assert [f["from"] for f in given["FINDINGS"]] == [[1], [2]]
-    assert store.get("t1")["turns"][0]["searches"] == ["election", "turnout figures"]
-
-
-def test_if_the_digest_fails_the_answer_reads_the_raw_results(store) -> None:  # noqa: F811
-    source = FakeSource("news", {"q": [_r(1)]})
-    agent = AgentLLM({"search": ["q"]}, "sorry, no JSON today")
-    answer = StreamingLLM(reply("Found it [1].", {"followups": []}))
-    collect(Conversation(store, _agent(answer, agent, [source])), run_input())
-    given = json.loads(answer.calls[0]["messages"][0]["content"])
-    assert "FINDINGS" not in given and given["SOURCES"][0]["snippet"] == "fact 1"
-    assert store.get("t1")["turns"][0]["sources"][0]["url"] == "https://n1.example"
-
-
-def test_pasted_links_are_read_digested_and_always_listed(store) -> None:  # noqa: F811
-    page = {"status": 200, "content_type": "text/html", "body": ARTICLE}
-    fetch = FakeFetch({"https://bank.example/a": page})
-    agent = AgentLLM({"findings": [{"fact": "The bank held rates at 5%.", "from": [1]}]})
-    answer = StreamingLLM(reply("They held at 5%.", {"followups": []}))
-    responder = HarnessResponder(answer, fetcher=fetch, search_llm=agent)
-    events = collect(
-        Conversation(store, responder), run_input(message="Summarize https://bank.example/a")
-    )
-
-    assert agent.calls[0]["brief"]["SOURCES"][0]["title"] == "Rates held"
-    given = json.loads(answer.calls[0]["messages"][0]["content"])
-    assert given["FINDINGS"][0]["fact"] == "The bank held rates at 5%."
-    assert "snippet" not in given["SOURCES"][0]  # the page text went to the agent, not here
-    assert [d["value"] for d in deltas(events) if d["path"].endswith("/status")] == [
-        "Reading bank.example…",
-        "Reading the page…",
-    ]
-    turn = store.get("t1")["turns"][0]  # cited or not, a page you linked is listed
-    assert turn["sources"] == [{"n": 1, "url": "https://bank.example/a", "title": "Rates held"}]
-
-
 def test_configured_sources_win_over_the_models_own_search(store) -> None:  # noqa: F811
     source = FakeSource("news")
-    with_sources = _agent(SearchingLLM(), AgentLLM({"search": []}), [source])
+    with_sources = _agent(SearchingLLM(), ReactLLM(), [source])
     assert with_sources.builtin is False
     assert with_sources.describe() == {
         "builtin": False,
@@ -644,24 +536,7 @@ def test_the_search_model_is_any_provider_or_the_answers_own() -> None:
     )
 
 
-def test_a_second_round_never_repeats_a_query_or_a_source_that_failed(store) -> None:  # noqa: F811
-    news, wiki = FakeSource("news", fail=True), FakeSource("wikipedia", {"Webb": [_r(1)]})
-    agent = AgentLLM(
-        {"search": [{"q": "Webb news", "source": "news"}, {"q": "Webb", "source": "wikipedia"}]},
-        {
-            "findings": [{"fact": "Launched 2021.", "from": [1]}],
-            "search_more": [
-                {"q": "Webb news", "source": "wikipedia"},  # same query again
-                {"q": "Webb December", "source": "news"},
-            ],
-        },  # the source that failed
-    )
-    answer = StreamingLLM(reply("Launched in 2021 [1].", {"followups": []}))
-    collect(Conversation(store, _agent(answer, agent, [news, wiki])), run_input())
-    assert news.queries == ["Webb news"] and wiki.queries == ["Webb"]
-    assert len(agent.calls) == 2  # no second round
-
-
+@needs_harness
 def test_searches_are_counted_per_source_and_cache_hits_are_free(tmp_path, store) -> None:  # noqa: F811
     from fastapi.testclient import TestClient
 
@@ -674,7 +549,9 @@ def test_searches_are_counted_per_source_and_cache_hits_are_free(tmp_path, store
         StreamingLLM(reply("A [1].", {"followups": []}), reply("B [1].", {"followups": []})),
         search=WebSearch(cfg, [paid], cache=cache),
         config=cfg,
-        search_llm=AgentLLM({"search": ["q"]}, "no digest", {"search": ["q"]}, "no digest"),
+        search_llm=ReactLLM(
+            act("search", query="q"), finish("A [1]."), act("search", query="q"), finish("B [1].")
+        ),
     )
     convo = Conversation(store, responder)
     collect(convo, run_input(thread="a"))
@@ -685,47 +562,9 @@ def test_searches_are_counted_per_source_and_cache_hits_are_free(tmp_path, store
         .json()
     )
     assert usage["searches"] == {"linkup": 1} and usage["cached"] == 1
-    assert usage["calls"] >= 4  # plan + digest per answer, on the search agent's model
+    assert usage["calls"] >= 4  # the lookup agent's steps, on its own model
     assert paid.queries == ["q"]
     assert SearchConfig().max_searches == 2
-
-
-def test_going_deeper_reads_the_articles_the_item_cites(store) -> None:  # noqa: F811
-    """The first answer saw search snippets ("the snippet doesn't say which case"); going
-    deeper into an item opens the pages it cites, so the details are there."""
-    source = FakeSource("news", {"news today": [_r(1), _r(2), _r(3)]})
-    first = {"followups": [], "view": {"type": "cards", "items": [
-        {"label": "Court case", "detail": "Justices heard a gun case [3], said [1]."},
-        {"label": "Other", "detail": "Something else [2]."},
-    ]}}  # fmt: skip
-    page = {"status": 200, "content_type": "text/html", "body": ARTICLE}
-    fetch = FakeFetch({"https://n3.example": page, "https://n1.example": page})
-    agent = AgentLLM(
-        {"search": [{"q": "news today", "source": "news"}]},
-        {"findings": [{"fact": "Gun case heard.", "from": [3]}]},
-        {"search": []},
-        {"findings": [{"fact": "The bank held rates at 5%.", "from": [1]}]},
-    )
-    answer = StreamingLLM(
-        reply("Today: a court case [3].", first),
-        reply("The case was about rates [1].", {"followups": []}),
-    )
-    convo = Conversation(store, _agent(answer, agent, [source], fetcher=fetch))
-    collect(convo, run_input(message="What's in the news?"))
-    # A first answer opens the top results at once (two wanted, one spare); this fake
-    # result page is too short to count, so their snippets stand.
-    assert sorted(fetch.urls) == ["https://n1.example", "https://n2.example", "https://n3.example"]
-    fetch.urls.clear()
-
-    path = "/turns/0/view/items/0"
-    events = collect(convo, run_input(action="deeper", path=path))
-    assert fetch.urls == ["https://n3.example", "https://n1.example"]  # in the order cited
-    statuses = [d["value"] for d in deltas(events) if d["path"].endswith("/status")]
-    assert statuses[:2] == ["Reading n3.example…", "Reading n1.example…"]
-    given = json.loads(answer.calls[1]["messages"][0]["content"])
-    assert given["FINDINGS"][0]["fact"] == "The bank held rates at 5%."
-    more = store.get("t1")["turns"][0]["view"]["items"][0]["more"][0]
-    assert more["sources"][0]["url"] == "https://n3.example"
 
 
 def test_going_deeper_with_the_web_off_reads_nothing(store) -> None:  # noqa: F811
@@ -735,87 +574,18 @@ def test_going_deeper_with_the_web_off_reads_nothing(store) -> None:  # noqa: F8
     ]}}  # fmt: skip
     fetch = FakeFetch({})
     answer = StreamingLLM(reply("A case [1].", first), reply("More.", {"followups": []}))
-    convo = Conversation(store, HarnessResponder(answer, fetcher=fetch, search_llm=AgentLLM()))
+    convo = Conversation(store, HarnessResponder(answer, fetcher=fetch, search_llm=ReactLLM()))
     collect(convo, run_input(message="News?", web=False))
     collect(convo, run_input(action="deeper", path="/turns/0/view/items/1", web=False))
     collect(convo, run_input(action="deeper", path="/turns/0/view/items/0", web=False))
     assert fetch.urls == []
 
 
-def test_going_deeper_opens_the_top_results_skipping_pages_without_text(store) -> None:  # noqa: F811
-    """The item's own source is a video page (no article in it), so the search results
-    are opened until two pages with real text are read; the answer gets their text whole."""
-    story = "<html><title>Outage</title><body><p>" + "A router upgrade failed. " * 40
-    long_page = {"status": 200, "content_type": "text/html", "body": story + "</p></body>"}
-    video = {"status": 200, "content_type": "text/html", "body": ARTICLE}  # a few words
-    fetch = FakeFetch(
-        {
-            "https://n9.example": video,
-            "https://n1.example": long_page,
-            "https://n3.example": long_page,
-        }
-    )  # n2 fails to load
-    source = FakeSource("news", {"faa outage cause": [_r(1), _r(2), _r(3), _r(4)]})
-    first = {"followups": [], "view": {"type": "cards", "items": [
-        {"label": "FAA outage", "detail": "A contractor was blamed [1]."},
-        {"label": "Other", "detail": "Else."},
-    ]}}  # fmt: skip
-    agent = AgentLLM(
-        {"search": []},
-        {"search": [{"q": "faa outage cause", "source": "news"}]},
-        {"findings": [{"fact": "A router upgrade failed.", "from": [2]}]},
-    )
-    answer = StreamingLLM(reply("Outage [1].", first), reply("Router [2].", {"followups": []}))
-    convo = Conversation(store, _agent(answer, agent, [source], fetcher=fetch))
-    collect(convo, run_input(message="FAA?"))
-    state = store.get("t1")
-    state["turns"][0]["sources"] = [{"n": 1, "url": "https://n9.example", "title": "Video"}]
-    store.put("t1", state, 0.0)  # the item's [1] is a video page
-
-    collect(convo, run_input(action="deeper", path="/turns/0/view/items/0"))
-    assert fetch.urls == [
-        "https://n9.example",  # cited by the item: little text, doesn't count
-        "https://n1.example",
-        "https://n2.example",  # fails: a note, try the next
-        "https://n3.example",
-    ]
-    given = json.loads(answer.calls[1]["messages"][0]["content"])
-    by_url = {s["url"]: s for s in given["SOURCES"]}
-    assert by_url["https://n1.example"]["content"].startswith("A router upgrade failed.")
-    assert "A router upgrade failed." in by_url["https://n3.example"]["content"]
-    assert "content" not in by_url["https://n4.example"]  # two pages were enough
-    assert "couldn't read n2.example" in given["SOURCE_NOTES"]
-    assert "read in full" in answer.calls[1]["system"]
-
-
-def test_a_first_answer_opens_the_top_results_and_drops_repeats(store) -> None:  # noqa: F811
-    story = "<html><title>Loops</title><body><p>" + "Looped layers share weights. " * 40
-    long_page = {"status": 200, "content_type": "text/html", "body": story + "</p></body>"}
-    fetch = FakeFetch({"https://n2.example": long_page, "https://n3.example": long_page})
-    twice = [_r(1), _r(2), _r(2), _r(3), _r(4)]  # n2 found twice
-    source = FakeSource("news", {"transformer advances": twice})
-    agent = AgentLLM(
-        {"search": [{"q": "transformer advances", "source": "news"}]},
-        {"findings": [{"fact": "Looped layers share weights.", "from": [2]}]},
-    )
-    answer = StreamingLLM(reply("Looped models [2].", {"followups": []}))
-    collect(
-        Conversation(store, _agent(answer, agent, [source], fetcher=fetch)),
-        run_input(message="Recent transformer advances?"),
-    )
-    given = json.loads(answer.calls[0]["messages"][0]["content"])
-    assert [s["url"] for s in given["SOURCES"]] == [f"https://n{i}.example" for i in (1, 2, 3, 4)]
-    assert sorted(fetch.urls) == ["https://n1.example", "https://n2.example", "https://n3.example"]
-    has_text = [s["url"] for s in given["SOURCES"] if "content" in s]
-    assert has_text == ["https://n2.example", "https://n3.example"]
-    assert "SOURCE_NOTES" not in given  # n1 didn't load: its snippet stands, nothing to say
-    assert "Never talk about the sources themselves" in answer.calls[0]["system"]
-
-
+@needs_harness
 def test_the_answer_knows_a_search_step_ran_before_it(store) -> None:  # noqa: F811
     """With search sources, the answer model has no search tool of its own: it must not say
     it has no web access (it searched, or chose not to), only what wasn't found."""
-    agent = AgentLLM({"search": []})
+    agent = ReactLLM(finish(""))
     answer = StreamingLLM(reply("I couldn't find those figures.", {"followups": []}))
     collect(
         Conversation(store, _agent(answer, agent, [FakeSource("news")])),
@@ -825,7 +595,7 @@ def test_the_answer_knows_a_search_step_ran_before_it(store) -> None:  # noqa: F
 
     off = StreamingLLM(reply("Here.", {"followups": []}))
     collect(
-        Conversation(store, _agent(off, AgentLLM(), [FakeSource("news")])),
+        Conversation(store, _agent(off, ReactLLM(), [FakeSource("news")])),
         run_input(thread="t2", message="Check FRED?", web=False),
     )
     assert "Looking things up" not in off.calls[0]["system"]  # the web is off: it can't
@@ -835,20 +605,206 @@ def test_the_answer_knows_a_search_step_ran_before_it(store) -> None:  # noqa: F
     assert "Looking things up" not in own.calls[0]["system"]
 
 
-def test_follow_ups_know_what_earlier_citations_meant(store) -> None:  # noqa: F811
+@needs_harness
+def test_a_question_that_needs_nothing_is_answered_without_a_lookup(store) -> None:  # noqa: F811
+    source = FakeSource("news")
+    agent = ReactLLM(finish(""))
+    answer = StreamingLLM(reply("A vaccine trains memory cells.", STEPS))
+    collect(Conversation(store, _agent(answer, agent, [source])), run_input())
+    assert source.queries == [] and len(agent.calls) == 1
+    task = agent.task(0)
+    assert task["QUESTION"] == "How do vaccines work?" and task["SOURCES"][0]["name"] == "news"
+    given = json.loads(answer.calls[0]["messages"][0]["content"])
+    assert not {"SOURCES", "SOURCE_NOTES", "LOOKUP_NOTES"} & set(given)
+
+
+STORY = "<html><title>Bill</title><body><p>" + "Parliament passed the bill on Tuesday. " * 30
+
+
+@needs_harness
+def test_the_agent_searches_reads_and_hands_the_answer_what_it_found(store) -> None:  # noqa: F811
+    page = {"status": 200, "content_type": "text/html", "body": STORY + "</p></body></html>"}
+    fetch = FakeFetch({"https://n2.example": page})
+    source = FakeSource("news", {"india news this week": [_r(1), _r(2), _r(3)]})
+    agent = ReactLLM(
+        act("search", query="india news this week", source="news"),
+        act("read_page", url="https://n2.example"),
+        finish("Parliament passed the bill on Tuesday [2]."),
+    )
+    answer = StreamingLLM(reply("The bill passed [2]. Rains eased [3] [9].", {"followups": []}))
+    convo = Conversation(store, _agent(answer, agent, [source], fetcher=fetch))
+    events = collect(convo, run_input(message="What's happening in India this week?"))
+
+    assert "[1] Result 1  https://n1.example\n    fact 1" in agent.seen(1)
+    assert "Parliament passed the bill on Tuesday." in agent.seen(2)
+    given = json.loads(answer.calls[0]["messages"][0]["content"])
+    assert given["LOOKUP_NOTES"] == "Parliament passed the bill on Tuesday [2]."
+    by_n = {s["n"]: s for s in given["SOURCES"]}
+    assert "Parliament passed the bill" in by_n[2]["content"] and "snippet" not in by_n[2]
+    assert by_n[1]["snippet"] == "fact 1" and "content" not in by_n[1]
+    assert "SOURCE_NOTES" not in given
+    statuses = [d["value"] for d in deltas(events) if d["path"].endswith("/status")]
+    assert statuses == ["Searching news for “india news this week”…", "Reading n2.example…"]
+    turn = store.get("t1")["turns"][0]
+    assert turn["say"] == "The bill passed [2]. Rains eased [3]."  # no source 9: dropped
+    assert [s["n"] for s in turn["sources"]] == [2, 3]
+    assert turn["searches"] == ["india news this week"] and "status" not in turn
+
+
+@needs_harness
+def test_if_the_agent_fails_the_answer_is_told_the_lookup_failed(store) -> None:  # noqa: F811
+    """Never a silent "no search": the answer says the lookup failed, not that it has no
+    web access."""
+    from interactloop.llm.search_agent import LOOKUP_FAILED
+
+    source = FakeSource("news")
+    agent = ReactLLM(*["sorry, no JSON today"] * 12)
+    answer = StreamingLLM(reply("The lookup failed just now.", {"followups": []}))
+    events = collect(
+        Conversation(store, _agent(answer, agent, [source])), run_input(message="Latest rates?")
+    )
+    assert events[-1].type.value == "RUN_FINISHED"
+    given = json.loads(answer.calls[0]["messages"][0]["content"])
+    assert LOOKUP_FAILED in given["SOURCE_NOTES"]
+    assert "Never say you have no web access" in answer.calls[0]["system"]
+
+
+@needs_harness
+def test_searches_stop_at_the_budget_and_never_repeat(store) -> None:  # noqa: F811
+    news = FakeSource("news", {"a": [_r(1)], "b": [_r(2)]})
+    agent = ReactLLM(
+        act("search", query="a", source="news"),
+        act("search", query="a", source="news"),
+        act("search", query="b", source="news"),
+        act("search", query="c", source="news"),
+        finish("Found [1] and [2]."),
+    )
+    answer = StreamingLLM(reply("Both [1] [2].", {"followups": []}))
+    cfg = SearchConfig(max_searches=2)
+    collect(Conversation(store, _agent(answer, agent, [news], config=cfg)), run_input())
+    assert news.queries == ["a", "b"]
+    assert "already searched that" in agent.seen(2)
+    assert "search budget is used up" in agent.seen(4)
+
+
+@needs_harness
+def test_a_failed_source_is_told_to_the_model_not_the_person_as_an_error(store) -> None:  # noqa: F811
+    agent = ReactLLM(act("search", query="x", source="news"), finish("The news search failed."))
+    answer = StreamingLLM(reply("Couldn't check today's news.", {"followups": []}))
+    convo = Conversation(store, _agent(answer, agent, [FakeSource("news", fail=True)]))
+    events = collect(convo, run_input())
+    assert events[-1].type.value == "RUN_FINISHED"
+    assert "news failed" in agent.seen(1)
+    given = json.loads(answer.calls[0]["messages"][0]["content"])
+    assert given["SOURCE_NOTES"] == ["news failed"]
+    assert "sources" not in store.get("t1")["turns"][0]
+
+
+def test_pasted_links_are_read_and_always_listed(store) -> None:  # noqa: F811
+    page = {"status": 200, "content_type": "text/html", "body": ARTICLE}
+    fetch = FakeFetch({"https://bank.example/a": page})
+    answer = StreamingLLM(reply("They held at 5%.", {"followups": []}))
+    events = collect(
+        Conversation(store, HarnessResponder(answer, fetcher=fetch)),
+        run_input(message="Summarize https://bank.example/a"),
+    )
+    given = json.loads(answer.calls[0]["messages"][0]["content"])
+    assert "The bank held rates at 5%." in given["SOURCES"][0]["content"]
+    assert "snippet" not in given["SOURCES"][0]
+    assert [d["value"] for d in deltas(events) if d["path"].endswith("/status")] == [
+        "Reading bank.example…"
+    ]
+    turn = store.get("t1")["turns"][0]  # cited or not, a page you linked is listed
+    assert turn["sources"] == [{"n": 1, "url": "https://bank.example/a", "title": "Rates held"}]
+
+
+@needs_harness
+def test_a_pasted_page_is_read_first_and_its_links_can_be_followed(store) -> None:  # noqa: F811
+    body = '<html><title>Rates held</title><body><p>Held at 5%.</p><a href="/rates.csv">CSV</a>'
+    fetch = FakeFetch(
+        {
+            "https://bank.example/a": {"status": 200, "content_type": "text/html", "body": body},
+            "https://bank.example/rates.csv": {
+                "status": 200,
+                "content_type": "text/csv",
+                "body": "date,rate\n2026-10-01,5.25\n2026-11-01,5.00\n",
+            },
+        }
+    )
+    agent = ReactLLM(act("read_page", url="https://bank.example/rates.csv"), finish("5.00% [2]."))
+    answer = StreamingLLM(reply("Cut to 5% [2].", {"followups": []}))
+    collect(
+        Conversation(store, _agent(answer, agent, [FakeSource("news")], fetcher=fetch)),
+        run_input(message="What does https://bank.example/a say about the rate path?"),
+    )
+    assert agent.task(0)["READ"] == [
+        {"n": 1, "title": "Rates held", "url": "https://bank.example/a"}
+    ]
+    assert fetch.urls == ["https://bank.example/a", "https://bank.example/rates.csv"]
+    given = json.loads(answer.calls[0]["messages"][0]["content"])
+    assert given["SOURCES"][1]["content"].endswith("2026-11-01,5.00")
+
+
+@needs_harness
+def test_going_deeper_reads_the_articles_the_item_cites(store) -> None:  # noqa: F811
+    """The first answer saw search snippets; going deeper into an item opens the pages it
+    cites first, then the agent can do more."""
+    source = FakeSource("news", {"news today": [_r(1), _r(2), _r(3)]})
+    first = {"followups": [], "view": {"type": "cards", "items": [
+        {"label": "Court case", "detail": "Justices heard a gun case [3], said [1]."},
+        {"label": "Other", "detail": "Something else [2]."},
+    ]}}  # fmt: skip
+    page = {"status": 200, "content_type": "text/html", "body": ARTICLE}
+    fetch = FakeFetch({"https://n3.example": page, "https://n1.example": page})
+    agent = ReactLLM(
+        act("search", query="news today", source="news"),
+        finish("A gun case [3]."),
+        finish("The case was about rates [1]."),  # deeper: the cited pages are read already
+    )
+    answer = StreamingLLM(
+        reply("Today: a court case [3].", first),
+        reply("The case was about rates [1].", {"followups": []}),
+    )
+    convo = Conversation(store, _agent(answer, agent, [source], fetcher=fetch))
+    collect(convo, run_input(message="What's in the news?"))
+    assert fetch.urls == []  # snippets were enough for the first answer
+
+    events = collect(convo, run_input(action="deeper", path="/turns/0/view/items/0"))
+    assert fetch.urls == ["https://n3.example", "https://n1.example"]  # in the order cited
+    statuses = [d["value"] for d in deltas(events) if d["path"].endswith("/status")]
+    assert statuses[:2] == ["Reading n3.example…", "Reading n1.example…"]
+    task = agent.task(2)
+    assert "Court case" in json.dumps(task["ABOUT"])
+    assert [r["url"] for r in task["READ"]] == ["https://n3.example", "https://n1.example"]
+    given = json.loads(answer.calls[1]["messages"][0]["content"])
+    assert given["LOOKUP_NOTES"] == "The case was about rates [1]."
+    more = store.get("t1")["turns"][0]["view"]["items"][0]["more"][0]
+    assert more["sources"][0]["url"] == "https://n3.example"
+
+
+@needs_harness
+def test_follow_ups_know_the_topic_and_what_earlier_citations_meant(store) -> None:  # noqa: F811
     source = FakeSource("news", {"jobs report": [_r(1), _r(2)]})
-    agent = AgentLLM(
-        {"search": [{"q": "jobs report", "source": "news"}]},
-        {"findings": [{"fact": "Rate fell to 4.0%.", "from": [2]}]},
-        {"search": []},
+    asks = ["Unemployment rate?", "Where's that from?", "Can you check?", "Fetch it", "Plot it"]
+    agent = ReactLLM(
+        act("search", query="jobs report", source="news"),
+        finish("Rate fell to 4.0% [2]."),
+        *[finish("")] * (len(asks) - 1),
     )
     answer = StreamingLLM(
         reply("The rate fell to 4.0% [2].", {"followups": []}),
-        reply("It's from that report.", {"followups": []}),
+        *[reply("Sure.", {"followups": []}) for _ in asks[1:]],
     )
     convo = Conversation(store, _agent(answer, agent, [source]))
-    collect(convo, run_input(message="Unemployment rate?"))
-    collect(convo, run_input(message="Where's that from?"))
+    for ask in asks:
+        collect(convo, run_input(message=ask))
     earlier = json.loads(answer.calls[1]["messages"][0]["content"])["CONVERSATION"][0]
     assert earlier["answered"] == "The rate fell to 4.0% [2]."
     assert earlier["cited"] == {"2": "Result 2"}
+    # Five turns in, the agent still sees the first question: "Plot it" names no topic.
+    asked = [t["asked"] for t in agent.task(len(agent.calls) - 1)["CONVERSATION"]]
+    assert (
+        asked
+        == ["Unemployment rate?", "Where's that from?", "Can you check?", "Fetch it"][:1]
+        + asks[1:4]
+    )
