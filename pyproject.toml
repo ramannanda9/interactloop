@@ -22,8 +22,8 @@ agent = ["react-agent-harness[http]>=0.15"]
 # Search sources that are MCP servers (configured in ~/.interactloop/config.toml).
 search = ["react-agent-harness[http,mcp]>=0.15"]
 # Memory across conversations, matched by meaning: a local embedding model (Qwen3-Embedding,
-# ~1.2 GB, downloaded on first start) through agent-harness's memory.embedders (0.16+).
-memory = ["react-agent-harness[http]>=0.15", "sentence-transformers>=2.7"]
+# ~1.2 GB, downloaded on first start) through agent-harness's memory.embedders.
+memory = ["react-agent-harness[http,embed]>=0.16"]
 # Local app: localhost server + web UI.
 app = ["fastapi>=0.110", "uvicorn>=0.30", "ag-ui-protocol>=1.0"]
 # The files agent's tests need agent-harness (it runs on the harness's agent loop).
