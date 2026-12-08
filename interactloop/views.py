@@ -84,6 +84,9 @@ def validate_answer(data: dict[str, Any]) -> dict[str, Any]:
         out["commands"] = commands
     if concepts := _concepts(data.get("concepts")):
         out["concepts"] = concepts
+    built_on = [str(b).strip()[:60] for b in data.get("built_on") or [] if isinstance(b, str)]
+    if built_on := [b for b in built_on if b][:MAX_CONCEPTS]:
+        out["built_on"] = built_on  # names from FAMILIAR; the caller keeps only real ones
     return out
 
 

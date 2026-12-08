@@ -104,7 +104,33 @@ export interface Answer {
   searches?: string[];
   sources?: Source[];
   followups?: string[];
+  /** Ideas from earlier conversations this answer built on, linked to where they came up. */
+  builds_on?: (Place & { concept: string })[];
   pending?: boolean;
+}
+
+/** Where an idea came up: a conversation, and the answer or item in it. */
+export interface Place {
+  thread: string;
+  title: string;
+  /** JSON pointer in that thread: an answer ("/turns/0", "…/more/1") or an item. */
+  path: string;
+  /** Unix seconds. */
+  last: number;
+}
+
+/** One idea remembered across conversations, from /api/memory. */
+export interface Idea {
+  id: string;
+  name: string;
+  summary: string;
+  /** How many times an answer explained it. */
+  times: number;
+  /** Opened it, went deeper, or asked about it. */
+  explored: boolean;
+  last: number;
+  /** Newest first, one per conversation. */
+  places: Place[];
 }
 
 export interface ThreadState {

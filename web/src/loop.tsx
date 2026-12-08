@@ -4,8 +4,8 @@
 
 import { HttpAgent } from "@ag-ui/client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { explored } from "./lib/paths";
-import { emptyState, type ThreadState, type Usage, type WebInfo } from "./types";
+import { explored, itemsToOpen } from "./lib/paths";
+import { emptyState, type Idea, type Place, type ThreadState, type Usage, type WebInfo } from "./types";
 
 export interface ThreadInfo {
   id: string;
@@ -53,6 +53,14 @@ export interface Loop {
   deleted: ThreadInfo | null;
   undoDelete(): void;
 
+  /** Whether ideas are remembered across conversations (the server's memory is on). */
+  memory: boolean;
+  /** What it remembers, most recent first. */
+  ideas: Idea[];
+  forget(id: string): void;
+  /** Open a conversation at the answer or item where an idea came up. */
+  goTo(place: Place): void;
+
   isFolded(turnId: string): boolean;
   toggleFold(turnId: string): void;
 
@@ -65,6 +73,16 @@ export interface Loop {
 }
 
 const LoopContext = createContext<Loop | null>(null);
+
+/** Scroll to an answer or item and flash it, so it's clear what the link pointed at. */
+function showPath(path: string) {
+  const el = document.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`);
+  if (!el) return;
+  el.scrollIntoView({ block: "center", behavior: "smooth" });
+  el.classList.remove("flash");
+  void el.offsetWidth; // restart the animation
+  el.classList.add("flash");
+}
 
 export function useLoop(): Loop {
   const loop = useContext(LoopContext);
@@ -90,7 +108,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [streaming, setStreaming] = useState<Loop["streaming"]>(null);
-  const [info, setInfo] = useState<{ llm: string | null; can_answer: boolean; web?: WebInfo }>({
+  const [info, setInfo] = useState<{ llm: string | null; can_answer: boolean; web?: WebInfo; memory?: boolean }>({
     llm: null,
     can_answer: true,
   });
@@ -104,6 +122,8 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [threads, setThreads] = useState<ThreadInfo[]>([]);
   const [deleted, setDeleted] = useState<(ThreadInfo & { wasOpen: boolean }) | null>(null);
+  const [ideas, setIdeas] = useState<Idea[]>([]);
+  const focus = useRef<Place | null>(null); // where to scroll once its thread has loaded
   const openedSinceRun = useRef(new Set<string>());
   const runs = useRef(0); // a thread load that lands after a run started must not undo it
   const undoTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -114,15 +134,24 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
       .then(setThreads)
       .catch(() => {});
   }, []);
-  // A finished run can add a thread or change its title and order, and adds to usage.
+  const refreshIdeas = useCallback(() => {
+    if (!info.memory) return;
+    fetch("/api/memory")
+      .then((r) => r.json())
+      .then(setIdeas)
+      .catch(() => {});
+  }, [info.memory]);
+  // A finished run can add a thread or change its title and order, adds to usage, and may
+  // have taught (or a delete forgotten) an idea.
   useEffect(() => {
     if (busy) return;
     refreshThreads();
+    refreshIdeas();
     fetch("/api/usage")
       .then((r) => r.json())
       .then((u) => setUsage("calls" in u ? u : null))
       .catch(() => {});
-  }, [busy, threadId, refreshThreads]);
+  }, [busy, threadId, refreshThreads, refreshIdeas, deleted]);
 
   const agent = useMemo(() => new HttpAgent({ url: "/api/agent", threadId }), [threadId]);
 
@@ -143,7 +172,10 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
       .then((s: ThreadState) => {
         if (!live || runs.current !== startedAt) return;
         setState(s);
-        setOpen(new Set(explored(s)));
+        const at = focus.current?.thread === threadId ? focus.current : null;
+        focus.current = null;
+        setOpen(new Set([...explored(s), ...(at ? itemsToOpen(at.path) : [])]));
+        if (at) requestAnimationFrame(() => requestAnimationFrame(() => showPath(at.path)));
       })
       .catch((e) => live && setError(String(e)));
     return () => {
@@ -280,6 +312,25 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
         })
         .catch((e) => setError(String(e)))
         .finally(refreshThreads);
+    },
+
+    memory: !!info.memory,
+    ideas,
+    forget: (id) => {
+      setIdeas((xs) => xs.filter((x) => x.id !== id));
+      fetch(`/api/memory/${encodeURIComponent(id)}`, { method: "DELETE" })
+        .catch((e) => setError(String(e)))
+        .finally(refreshIdeas);
+    },
+    goTo: (place) => {
+      if (busy) return;
+      if (place.thread === threadId) {
+        setOpen((o) => new Set([...o, ...itemsToOpen(place.path)]));
+        requestAnimationFrame(() => requestAnimationFrame(() => showPath(place.path)));
+        return;
+      }
+      focus.current = place;
+      loop.openThread(place.thread);
     },
 
     isFolded: (id) => folded.has(id),

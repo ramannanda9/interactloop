@@ -196,12 +196,14 @@ class Memory:
         else:  # names only: a concept named in the question
             words = f" {normalize(text)} "
             hits = [k for k in known if f" {normalize(k['name'])} " in words]
-        return [_brief(k) for k in hits[:MAX_FAMILIAR]]
+        return [{**_brief(k), "link": k["places"][-1]} for k in hits[:MAX_FAMILIAR]]
 
     def known(self, exclude: str | None = None) -> list[dict[str, Any]]:
-        """Per concept, from the events of threads that still exist (not deleted)."""
+        """Per concept, from the events of threads that still exist (not deleted).
+        `places`: where it came up, one per conversation (its latest spot), oldest first."""
         rows = self._db.execute(
-            "SELECT c.id, c.name, c.summary, c.vector, c.model, e.kind, e.ts, t.title"
+            "SELECT c.id, c.name, c.summary, c.vector, c.model, e.kind, e.ts, t.title, t.id,"
+            " e.path"
             " FROM memory_events e"
             " JOIN memory_concepts c ON c.id = e.concept_id"
             " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
@@ -209,7 +211,7 @@ class Memory:
             (exclude or "",),
         ).fetchall()
         out: dict[str, dict[str, Any]] = {}
-        for cid, name, summary, vector, model, kind, ts, title in rows:
+        for cid, name, summary, vector, model, kind, ts, title, tid, path in rows:
             k = out.setdefault(
                 cid,
                 {
@@ -219,15 +221,41 @@ class Memory:
                     "vector": json.loads(vector) if vector and model == self.model else None,
                     "explained": 0,
                     "interest": 0,
-                    "threads": [],
+                    "places": {},
                 },
             )
             k["explained"] += kind in EXPLAINED
             k["interest"] += kind in INTEREST
             k["last"], k["last_in"] = ts, title
-            if title not in k["threads"]:
-                k["threads"].append(title)
+            k["places"].pop(tid, None)  # re-insert: the latest spot, in order of time
+            k["places"][tid] = {"thread": tid, "title": title, "path": path, "last": ts}
+        for k in out.values():
+            k["places"] = list(k["places"].values())
         return list(out.values())
+
+    def overview(self) -> list[dict[str, Any]]:
+        """Everything it remembers, most recent first: for the person to see and prune."""
+        return [
+            {
+                "id": k["id"],
+                "name": k["name"],
+                "summary": k["summary"],
+                "times": k["explained"] or 1,
+                "explored": k["interest"] > 0,
+                "last": k["last"],
+                "places": k["places"][::-1],
+            }
+            for k in sorted(self.known(), key=lambda k: -k["last"])
+        ]
+
+    def forget(self, concept_id: str) -> bool:
+        """Forget one idea everywhere: its events, its name and its aliases."""
+        with self._db:
+            cur = self._db.execute("DELETE FROM memory_concepts WHERE id = ?", (concept_id,))
+            self._db.execute("DELETE FROM memory_events WHERE concept_id = ?", (concept_id,))
+            self._db.execute("DELETE FROM memory_aliases WHERE concept_id = ?", (concept_id,))
+        self._load()
+        return cur.rowcount == 1
 
     # ── forgetting ────────────────────────────────────────────────────────────
 
@@ -358,8 +386,8 @@ def _brief(k: dict[str, Any]) -> dict[str, Any]:
         "in": k["last_in"],
         "times": k["explained"] or 1,
     }
-    if len(k["threads"]) > 1:
-        out["conversations"] = len(k["threads"])
+    if len(k["places"]) > 1:
+        out["conversations"] = len(k["places"])
     if k["interest"]:
         out["explored"] = True  # opened it, went deeper, or asked about it
     return out

@@ -137,6 +137,10 @@ pip install -e ".[memory]"     # match ideas by meaning (else: by exact name onl
   machine) finds the nearest known idea; a very close one is the same, a middling one is
   decided once by the small model and remembered as an alias. `--embedder all-MiniLM-L6-v2`
   is smaller (90 MB) but misses leaps like "rule of 72" → compound interest.
+- **You can see it.** An answer that builds on earlier ideas says so under it: *Builds on:
+  compound interest · Mortgage math · 3 Dec*, and each opens that conversation at the spot
+  where it came up. **What it remembers**, at the bottom of the sidebar, lists every idea with
+  where it came up, and × forgets one.
 - **Deleting a conversation forgets what it taught**, at once (and undo brings it back).
 - **All of it stays in the same SQLite file.** `--no-memory` turns it off.
 

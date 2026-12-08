@@ -19,5 +19,18 @@ export function explored(node: unknown, path = ""): string[] {
   ];
 }
 
+const ITEM_LISTS = new Set(["items", "rows", "children", "notes", "nodes", "edges", "points", "parts"]);
+
+/** The items that must be open for `path` to be on screen: every item on the way down, and
+ * the path itself when it is an item ("/turns/0/view/items/2/more/0" → [".../items/2"]). */
+export function itemsToOpen(path: string): string[] {
+  const parts = path.split("/");
+  const out: string[] = [];
+  for (let i = 2; i < parts.length; i++) {
+    if (ITEM_LISTS.has(parts[i - 1]) && /^\d+$/.test(parts[i])) out.push(parts.slice(0, i + 1).join("/"));
+  }
+  return out;
+}
+
 /** The top-level turn a path belongs to ("/turns/3/…" → "/turns/3"). */
 export const turnOf = (path: string) => path.match(/^\/turns\/\d+/)?.[0] ?? "";

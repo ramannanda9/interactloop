@@ -60,7 +60,8 @@ Format, exactly:
   "fixes": "<optional: the 'at' of the CODE entry this corrects>",
   "commands": ["<optional, only when told you can: commands to suggest>"],
   "followups": ["0-3 natural next questions, under 9 words each"],
-  "concepts": [{{"name": "short noun phrase", "summary": "one plain sentence"}}]}}
+  "concepts": [{{"name": "short noun phrase", "summary": "one plain sentence"}}],
+  "built_on": ["<only with FAMILIAR: the concepts from it this reply builds on>"]}}
 
 Choosing the reply:
 - Talk naturally, like a knowledgeable friend: as long as the answer needs and no longer.
@@ -220,6 +221,9 @@ What they've seen before:
   'Mortgage math'"). Explain anything new in full.
 - Never say they know, understand or remember something: only that it came up. Never quiz
   them. Leave out entries that don't bear on the question, and don't mention FAMILIAR.
+- List in "built_on" the FAMILIAR concepts (their exact "concept" names) that this reply
+  actually builds on or points back to; they're shown as links to where they came up.
+  None if it doesn't use them.
 """
 
 # Appended when the person works in a local folder (they can run commands there with "!").

@@ -183,7 +183,11 @@ class Conversation:
             props = inp.forwarded_props if isinstance(inp.forwarded_props, dict) else {}
             tapped = _note_opened(state, props.get("opened"))
             slot, entry, payload = self._plan(state, inp, props)
-            if familiar := await self._familiar(payload, thread_id):
+            # Ideas from other conversations: the model sees what they were, the links to
+            # where they came up stay here, for the ones the answer says it built on.
+            familiar = await self._familiar(payload, thread_id)
+            links = {f["concept"].lower(): f.pop("link") for f in familiar}
+            if familiar:
                 payload["FAMILIAR"] = familiar
 
             parent = slot.rpartition("/")[0]
@@ -226,6 +230,10 @@ class Conversation:
             if answer.get("fixes") and not _has_code(state, answer["fixes"]):
                 answer = {k: v for k, v in answer.items() if k != "fixes"}
             concepts = answer.pop("concepts", None) or []
+            built_on = [links[n.lower()] | {"concept": n} for n in answer.pop("built_on", None) or []
+                        if n.lower() in links]  # fmt: skip
+            if built_on:
+                answer["builds_on"] = built_on
             done = {**entry, **answer}
             _set(state, slot, done)
             self.store.put(thread_id, state, self._now())

@@ -74,6 +74,7 @@ export function Answer({
           {slot.code && <Code slot={slot} />}
           {slot.view && <View view={slot.view} path={`${path}/view`} />}
           {!!slot.sources?.length && <Sources slot={slot} outputAnchor={outputAnchor} />}
+          {!!slot.builds_on?.length && <BuildsOn places={slot.builds_on} />}
           {!!slot.commands?.length && (
             <div className="commands">
               {slot.commands.map((c) => (
@@ -160,6 +161,38 @@ function paragraphs(text: string) {
       <RichText text={p} />
     </span>
   ));
+}
+
+/** Ideas from earlier conversations this answer built on: each opens where it came up. */
+function BuildsOn({ places }: { places: NonNullable<AnswerT["builds_on"]> }) {
+  const loop = useLoop();
+  return (
+    <div className="builds-on">
+      <span className="builds-head">Builds on</span>
+      {places.map((p) => (
+        <button
+          key={`${p.thread}${p.path}${p.concept}`}
+          className="chipbtn idea"
+          disabled={loop.busy}
+          title={`Open “${p.title}” where ${p.concept} came up`}
+          onClick={() => loop.goTo(p)}
+        >
+          {p.concept}
+          <span className="where">
+            {" · "}
+            {p.title} · {day(p.last)}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** "7 Dec", or "7 Dec 2025" when it isn't this year. */
+export function day(unix: number) {
+  const d = new Date(unix * 1000);
+  const year = d.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year });
 }
 
 /** Where an answer came from: the files and pages its text cited, in citation order. */

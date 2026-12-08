@@ -96,8 +96,21 @@ def test_what_one_conversation_explained_is_familiar_in_another(db) -> None:
     asyncio.run(mem.record("a", "/turns/0", "asked", concepts))
 
     got = asyncio.run(mem.familiar("how do I grow my savings?", thread_id="b"))
-    assert got == [{"concept": "compound interest", "last": got[0]["last"], "in": "Mortgage math",
-                    "times": 1}]  # fmt: skip
+    assert got == [
+        {
+            "concept": "compound interest",
+            "last": got[0]["last"],
+            "in": "Mortgage math",
+            "times": 1,
+            # where it came up, for a link; the conversation strips it before the prompt
+            "link": {
+                "thread": "a",
+                "title": "Mortgage math",
+                "path": "/turns/0",
+                "last": 1_765_000_000.0,
+            },
+        }
+    ]
     assert asyncio.run(mem.familiar("how do I grow my savings?", thread_id="a")) == []
     assert asyncio.run(mem.familiar("how do vaccines work?", thread_id="b")) == []
 
@@ -218,3 +231,55 @@ def test_each_model_has_its_own_cutoffs() -> None:
     local = load_embedder("Qwen/Qwen3-Embedding-0.6B")
     if local is not None:  # agent-harness with memory.embedders, and sentence-transformers
         assert local.query_prompt == qwen.query_prompt
+
+
+def test_an_answer_links_the_earlier_ideas_it_built_on(db) -> None:
+    store = ThreadStore(db)
+    mem = Memory(db, embedder=FakeEmbedder())
+    second = {**STEPS, "built_on": ["Compound interest", "made up"]}
+    llm = StreamingLLM(
+        reply("It's interest on interest.", {**STEPS, "concepts": CONCEPTS}),
+        reply("Like compounding, save early.", second),
+    )
+    convo = Conversation(store, HarnessResponder(llm), memory=mem)
+    collect(convo, run_input(thread="a", message="What is compound interest?"))
+    collect(convo, run_input(thread="b", message="How do I grow my savings?"))
+
+    given = json.loads(llm.calls[1]["messages"][0]["content"])
+    assert "link" not in given["FAMILIAR"][0]  # links stay out of the prompt
+    turn = store.get("b")["turns"][0]
+    assert turn["builds_on"] == [  # only real ones, linked to where they came up
+        {
+            "concept": "Compound interest",
+            "thread": "a",
+            "title": "What is compound interest?",
+            "path": "/turns/0",
+            "last": turn["builds_on"][0]["last"],
+        }
+    ]
+    assert "built_on" not in turn
+
+
+def test_the_page_lists_what_it_remembers_and_can_forget_it(db) -> None:
+    from fastapi.testclient import TestClient
+
+    from interactloop.app.server import create_app
+
+    store = ThreadStore(db)
+    mem = Memory(db, embedder=FakeEmbedder())
+    llm = StreamingLLM(reply("Interest on interest.", {**STEPS, "concepts": CONCEPTS}))
+    convo = Conversation(store, HarnessResponder(llm), memory=mem)
+    collect(convo, run_input(thread="a", message="What is compound interest?"))
+
+    client = TestClient(create_app(convo, "fake:model"), base_url="http://127.0.0.1")
+    assert client.get("/api/info").json()["memory"] is True
+    [idea] = client.get("/api/memory").json()
+    assert idea["name"] == "compound interest" and idea["times"] == 1
+    assert idea["places"] == [
+        {"thread": "a", "title": "What is compound interest?", "path": "/turns/0",
+         "last": idea["last"]}
+    ]  # fmt: skip
+    assert client.delete(f"/api/memory/{idea['id']}").json() == {"ok": True}
+    assert client.get("/api/memory").json() == []
+    assert asyncio.run(mem.familiar("compounding", "b")) == []
+    assert client.delete(f"/api/memory/{idea['id']}").status_code == 404

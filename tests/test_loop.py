@@ -268,6 +268,7 @@ def test_http_endpoint_streams_ag_ui_sse(store) -> None:
         "can_answer": True,
         "web_search": False,
         "web": {"builtin": False, "sources": [], "fetch": True, "folder": None},
+        "memory": False,
     }
     assert client.get("/api/threads").json()[0]["id"] == "web"
     assert client.get("/api/threads/web").json()["turns"][0]["view"]["type"] == "steps"
