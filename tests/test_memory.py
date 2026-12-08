@@ -1,0 +1,220 @@
+"""Memory across conversations: concepts an answer explained, recalled in other threads."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+from typing import ClassVar
+
+import pytest
+
+from interactloop.conversation import UNDO_SECONDS, Conversation, ThreadStore
+from interactloop.knowledge.registry import ConceptRegistry
+from interactloop.llm import HarnessResponder
+from interactloop.memory import Memory
+from interactloop.views import validate_answer
+from tests.test_loop import STEPS, StreamingLLM, collect, reply, run_input
+
+
+def unit(deg: float) -> list[float]:
+    return [math.cos(math.radians(deg)), math.sin(math.radians(deg))]
+
+
+class FakeEmbedder:
+    """Async like agent-harness's: a fixed angle per idea, so cosines are known.
+    compounding is 10° from compound interest (0.98: merge), "interest on interest" 40°
+    (0.77: ask), simple interest 55° (0.57: ask), vaccines 90° (0: unrelated)."""
+
+    ANGLES: ClassVar[dict[str, int]] = {
+        "compound interest": 0,
+        "compounding": 10,
+        "interest on interest": 40,
+        "simple interest": 55,
+        "grow my savings": 15,
+        "vaccine": 90,
+    }
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        self.calls += texts
+        out = []
+        for t in texts:
+            low = t.lower()
+            # the longest known phrase in the text wins ("compound interest" over "interest")
+            hits = sorted((k for k in self.ANGLES if k in low), key=len, reverse=True)
+            out.append(unit(self.ANGLES[hits[0]] if hits else 180))
+        return out
+
+
+class FakeJudge:
+    def __init__(self, same: bool) -> None:
+        self.answer, self.asked = same, []
+
+    async def same(self, a, a_sum, b, b_sum) -> bool:
+        self.asked.append((a, b))
+        return self.answer
+
+
+def test_the_registry_awaits_an_async_embedder() -> None:
+    reg = ConceptRegistry(embedder=FakeEmbedder(), auto_merge=0.85, ask=0.45)
+    first = asyncio.run(reg.aresolve("compound interest", "interest on earlier interest"))
+    close = asyncio.run(reg.aresolve("compounding", "gains earn gains"))
+    assert first.created and (close.concept_id, close.via) == (first.concept_id, "embedding")
+    assert asyncio.run(reg.alookup("Compounding")) == first.concept_id  # now an alias
+    with pytest.raises(TypeError, match="async embedder"):
+        reg.resolve("anything")
+
+
+@pytest.mark.parametrize(("same", "via"), [(True, "judge"), (False, "new")])
+def test_a_middling_match_is_judged_once(same, via) -> None:
+    judge = FakeJudge(same)
+    reg = ConceptRegistry(embedder=FakeEmbedder(), judge=judge, auto_merge=0.85, ask=0.45)
+    first = asyncio.run(reg.aresolve("compound interest", ""))
+    res = asyncio.run(reg.aresolve("interest on interest", ""))
+    assert res.via == via and (res.concept_id == first.concept_id) is same
+    assert asyncio.run(reg.aresolve("interest on interest", "")).via == "alias"
+    assert len(judge.asked) == 1
+
+
+@pytest.fixture
+def db(tmp_path):
+    return tmp_path / "t.db"
+
+
+def _thread(store: ThreadStore, tid: str, title: str) -> None:
+    store.put(tid, {"turns": [{"ask": title, "say": "", "id": tid}], "opened": []}, now=1.0)
+
+
+def test_what_one_conversation_explained_is_familiar_in_another(db) -> None:
+    store = ThreadStore(db)
+    _thread(store, "a", "Mortgage math")
+    mem = Memory(db, embedder=FakeEmbedder(), clock=lambda: 1_765_000_000.0)
+    concepts = [{"name": "compound interest", "summary": "interest on earlier interest"}]
+    asyncio.run(mem.record("a", "/turns/0", "asked", concepts))
+
+    got = asyncio.run(mem.familiar("how do I grow my savings?", thread_id="b"))
+    assert got == [{"concept": "compound interest", "last": got[0]["last"], "in": "Mortgage math",
+                    "times": 1}]  # fmt: skip
+    assert asyncio.run(mem.familiar("how do I grow my savings?", thread_id="a")) == []
+    assert asyncio.run(mem.familiar("how do vaccines work?", thread_id="b")) == []
+
+    asyncio.run(mem.opened("a", "/turns/0/view/items/0", "Compound interest"))
+    assert asyncio.run(mem.familiar("compounding", "b"))[0]["explored"] is True
+
+
+def test_deleting_a_conversation_forgets_what_it_taught(db) -> None:
+    store = ThreadStore(db)
+    _thread(store, "a", "Mortgage math")
+    mem = Memory(db, embedder=FakeEmbedder())
+    asyncio.run(mem.record("a", "/turns/0", "asked", [{"name": "compound interest"}]))
+
+    store.delete("a", now=100.0)  # hidden at once, restorable for a minute
+    assert asyncio.run(mem.familiar("compounding", "b")) == []
+    store.restore("a", now=101.0)
+    assert len(asyncio.run(mem.familiar("compounding", "b"))) == 1
+
+    store.delete("a", now=200.0)
+    store.list(now=200.0 + UNDO_SECONDS + 1)  # purged
+    mem.purge()
+    assert mem.known() == [] and len(mem.registry) == 0
+    assert Memory(db).known() == []  # and nothing comes back on restart
+
+
+def test_without_an_embedder_concepts_match_by_name(db) -> None:
+    store = ThreadStore(db)
+    _thread(store, "a", "Mortgage math")
+    mem = Memory(db)
+    asyncio.run(mem.record("a", "/turns/0", "asked", [{"name": "Compound interest"}]))
+    assert asyncio.run(mem.familiar("Is compound interest worth it?", "b"))[0]["concept"] == (
+        "Compound interest"
+    )
+    assert asyncio.run(mem.familiar("how do I grow my savings?", "b")) == []
+
+
+def test_answers_name_their_concepts_and_bad_ones_are_dropped() -> None:
+    raw = [
+        {"name": " compound  interest ", "summary": "x"},
+        {"name": ""},
+        "junk",
+        {"name": "Compound Interest"},
+        {"name": "APR"},
+    ]
+    got = validate_answer({"concepts": raw})
+    assert got["concepts"] == [
+        {"name": "compound interest", "summary": "x"},
+        {"name": "APR", "summary": ""},
+    ]
+    assert "concepts" not in validate_answer({"concepts": "nope"})
+
+
+CONCEPTS = [{"name": "compound interest", "summary": "interest earned on earlier interest"}]
+
+
+def test_the_loop_remembers_and_the_next_conversation_builds_on_it(db) -> None:
+    store = ThreadStore(db)
+    mem = Memory(db, embedder=FakeEmbedder())
+    first = {**STEPS, "concepts": CONCEPTS}
+    llm = StreamingLLM(reply("It's interest on interest.", first), reply("Save early.", STEPS))
+    convo = Conversation(store, HarnessResponder(llm), memory=mem)
+
+    collect(convo, run_input(thread="a", message="What is compound interest?"))
+    assert "concepts" not in store.get("a")["turns"][0]  # kept in memory, not the thread
+    assert "FAMILIAR" not in json.loads(llm.calls[0]["messages"][0]["content"])
+
+    events = collect(convo, run_input(thread="b", message="How do I grow my savings?"))
+    assert events[-1].type.value == "RUN_FINISHED"
+    given = json.loads(llm.calls[1]["messages"][0]["content"])
+    assert given["FAMILIAR"][0]["concept"] == "compound interest"
+    assert given["FAMILIAR"][0]["in"] == "What is compound interest?"
+    assert "What they've seen before" in llm.calls[1]["system"]
+
+
+def test_memory_failing_never_fails_the_answer(db) -> None:
+    class Broken(Memory):
+        async def familiar(self, text, thread_id):
+            raise RuntimeError("disk on fire")
+
+        async def record(self, *a, **kw):
+            raise RuntimeError("disk on fire")
+
+    store = ThreadStore(db)
+    llm = StreamingLLM(reply("Fine.", {**STEPS, "concepts": CONCEPTS}))
+    events = collect(Conversation(store, HarnessResponder(llm), memory=Broken(db)), run_input())
+    assert events[-1].type.value == "RUN_FINISHED"
+    assert store.get("t1")["turns"][0]["say"] == "Fine."
+
+
+def test_switching_models_re_embeds_what_was_saved(db) -> None:
+    store = ThreadStore(db)
+    _thread(store, "a", "Mortgage math")
+    old = FakeEmbedder()
+    old.model_name = "old-model"
+    asyncio.run(Memory(db, embedder=old).record("a", "/turns/0", "asked", CONCEPTS))
+
+    new = FakeEmbedder()
+    new.model_name = "new-model"
+    mem = Memory(db, embedder=new)
+    assert all(e.vector is None for e in mem.registry.entries())  # not comparable
+    asyncio.run(mem.warm())
+    assert "compound interest: interest earned on earlier interest" in new.calls
+    assert Memory(db, embedder=new).registry.entries()[0].vector is not None  # saved
+    assert asyncio.run(mem.familiar("how do I grow my savings?", "b"))[0]["concept"] == (
+        "compound interest"
+    )
+
+
+def test_each_model_has_its_own_cutoffs() -> None:
+    from interactloop.memory import TUNING, UNTUNED, load_embedder
+
+    qwen = TUNING["Qwen/Qwen3-Embedding-0.6B"]
+    assert qwen.query_prompt and qwen.related > TUNING["all-MiniLM-L6-v2"].related
+    e = FakeEmbedder()
+    e.model_name = "Qwen/Qwen3-Embedding-0.6B"
+    assert Memory(":memory:", embedder=e).tuning is qwen
+    assert Memory(":memory:", embedder=FakeEmbedder()).tuning is UNTUNED
+    local = load_embedder("Qwen/Qwen3-Embedding-0.6B")
+    if local is not None:  # agent-harness with memory.embedders, and sentence-transformers
+        assert local.query_prompt == qwen.query_prompt

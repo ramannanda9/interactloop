@@ -21,7 +21,9 @@ from typing import Any, Protocol
 
 
 class Embedder(Protocol):
-    def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
+    """Sync, or async like agent-harness's memory.embedders (use the a* methods then)."""
+
+    def embed(self, texts: list[str]) -> Any: ...
 
 
 class SameConceptJudge(Protocol):
@@ -97,7 +99,17 @@ class ConceptRegistry:
         key = normalize(name)
         if key in self._alias_index:
             return self._alias_index[key]
-        match = self._nearest(self._embed(f"{name}: {summary}"))
+        return self._merge_match(self._embed(f"{name}: {summary}"))
+
+    async def alookup(self, name: str, summary: str = "") -> str | None:
+        """`lookup` with an async embedder."""
+        key = normalize(name)
+        if key in self._alias_index:
+            return self._alias_index[key]
+        return self._merge_match(await self._aembed(f"{name}: {summary}"))
+
+    def _merge_match(self, vector: list[float] | None) -> str | None:
+        match = self._nearest(vector)
         if match is not None and match[1] >= self._auto_merge:
             return match[0].id
         return None
@@ -108,7 +120,11 @@ class ConceptRegistry:
 
     def resolve(self, name: str, summary: str = "") -> Resolution:
         """Sync resolution; the judge (if consulted) must return a plain bool."""
-        key, vector, candidate = self._prepare(name, summary)
+        key = normalize(name)
+        known = self._known(key)
+        if known is not None:
+            return known
+        key, vector, candidate = self._prepare(key, self._embed(f"{name}: {summary}"))
         if isinstance(candidate, Resolution):
             return candidate
         if candidate is not None:
@@ -121,8 +137,12 @@ class ConceptRegistry:
         return self._create(name, summary, key, vector)
 
     async def aresolve(self, name: str, summary: str = "") -> Resolution:
-        """Async resolution — awaits an LLM-backed judge."""
-        key, vector, candidate = self._prepare(name, summary)
+        """Async resolution — awaits an async embedder and an LLM-backed judge."""
+        key = normalize(name)
+        known = self._known(key)
+        if known is not None:
+            return known
+        key, vector, candidate = self._prepare(key, await self._aembed(f"{name}: {summary}"))
         if isinstance(candidate, Resolution):
             return candidate
         if candidate is not None:
@@ -133,15 +153,16 @@ class ConceptRegistry:
                 return self._link(candidate, key, via="judge")
         return self._create(name, summary, key, vector)
 
-    def _prepare(
-        self, name: str, summary: str
-    ) -> tuple[str, list[float] | None, Resolution | RegistryEntry | None]:
-        """Cheap steps shared by both paths. Returns a Resolution when settled,
-        or the entry that needs a judge's verdict, or None (→ create)."""
-        key = normalize(name)
+    def _known(self, key: str) -> Resolution | None:
         if key in self._alias_index:
-            return key, None, Resolution(self._alias_index[key], created=False, via="alias")
-        vector = self._embed(f"{name}: {summary}")
+            return Resolution(self._alias_index[key], created=False, via="alias")
+        return None
+
+    def _prepare(
+        self, key: str, vector: list[float] | None
+    ) -> tuple[str, list[float] | None, Resolution | RegistryEntry | None]:
+        """Steps shared by both paths, given the name's vector. Returns a Resolution when
+        settled, or the entry that needs a judge's verdict, or None (→ create)."""
         match = self._nearest(vector)
         if match is None:
             return key, vector, None
@@ -155,7 +176,21 @@ class ConceptRegistry:
     # ── internals ─────────────────────────────────────────────────────────────
 
     def _embed(self, text: str) -> list[float] | None:
-        return self._embedder.embed([text])[0] if self._embedder else None
+        if self._embedder is None:
+            return None
+        out = self._embedder.embed([text])
+        if inspect.isawaitable(out):
+            out.close()  # type: ignore[union-attr]
+            raise TypeError("async embedder configured — use the a* methods")
+        return list(out[0])
+
+    async def _aembed(self, text: str) -> list[float] | None:
+        if self._embedder is None:
+            return None
+        out = self._embedder.embed([text])
+        if inspect.isawaitable(out):
+            out = await out
+        return list(out[0])
 
     def _nearest(self, vector: list[float] | None) -> tuple[RegistryEntry, float] | None:
         if vector is None:

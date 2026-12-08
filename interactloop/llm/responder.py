@@ -37,6 +37,7 @@ from typing import Any
 from interactloop.files import LocalFiles
 from interactloop.llm.json_call import LLMOutputError, UsageMeter, complete_json, parse_json_text
 from interactloop.llm.prompts import (
+    FAMILIAR_RULES,
     FOLDER_RULES,
     LOOKUP_RULES,
     RESPOND_SYSTEM,
@@ -170,6 +171,7 @@ class HarnessResponder:
             system += LOOKUP_RULES
         system += SOURCES_RULES if numbered else ""
         system += FOLDER_RULES if folder else ""
+        system += FAMILIAR_RULES if payload.get("FAMILIAR") else ""
 
         user = json.dumps(payload, ensure_ascii=False)
         buf, emitted, marker = "", 0, -1
@@ -299,7 +301,7 @@ class HarnessResponder:
             f"{user}\n\nYour JSON after the marker was rejected: {error}\n"
             f"Rejected JSON: {bad.strip()[:4000]}\n"
             "Reply with ONLY the corrected JSON object (same keys: view and/or code, "
-            "followups), no text before it."
+            "followups, concepts), no text before it."
         )
         return await complete_json(
             self._llm,

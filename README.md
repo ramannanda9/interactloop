@@ -116,6 +116,30 @@ environment at startup, and a source whose variable isn't set is skipped with a 
 
 The model is always told today's date.
 
+### Remembering across conversations
+
+Each answer names the ideas it explained ("compound interest", "TCP handshake"), and those
+are kept, with when and in which conversation. A later question in another conversation that
+builds on them ("what's the rule of 72?") gets them as background, so the answer can skip
+what you've already been walked through and point back to it ("like the compounding chart
+in *Mortgage math*"). It only ever says an idea *came up*, never that you know it: there are
+no quizzes, so it can't know that.
+
+```bash
+pip install -e ".[memory]"     # match ideas by meaning (else: by exact name only)
+```
+
+- **Two layers.** What happened is an append-only log: the idea, the conversation, where in
+  it, and whether you opened it or went deeper. What goes into a prompt is derived from that
+  log when asked (at most 5 ideas that bear on the question), never old transcripts.
+- **One name per idea.** "Compounding" and "compound interest" are the same idea; "simple
+  interest" is not. A local embedding model (`Qwen/Qwen3-Embedding-0.6B`, run on your
+  machine) finds the nearest known idea; a very close one is the same, a middling one is
+  decided once by the small model and remembered as an alias. `--embedder all-MiniLM-L6-v2`
+  is smaller (90 MB) but misses leaps like "rule of 72" → compound interest.
+- **Deleting a conversation forgets what it taught**, at once (and undo brings it back).
+- **All of it stays in the same SQLite file.** `--no-memory` turns it off.
+
 ### Looking at your files
 
 Start it inside a project and answers can look through that folder:
@@ -171,8 +195,9 @@ get a command run, and nothing runs that you didn't type or send.
 `forwardedProps.action` picks what a run does: `ask` (the last user message), `deeper`
 (`path` of a tappable item, optional `question`; none means "go deeper"), or `explain` (`text` the person selected, `path` for context).
 
-`knowledge/` and `learner/` (concept registry, evidence log with Beta beliefs) are kept as
-libraries for cross-conversation memory; the loop doesn't use them yet.
+`memory.py` keeps ideas across conversations, through the concept registry in `knowledge/`.
+`learner/` (an evidence log with Beta beliefs, for mastery) is kept as a library; the loop
+doesn't use it: without quizzes there's no evidence of mastery.
 
 ## Develop
 
@@ -197,8 +222,11 @@ npm run build      # rebuild interactloop/app/static/ — commit it (CI checks i
 
 ## Next
 
-- [ ] Use interaction history across conversations ("you've already explored compounding")
+- [x] Use interaction history across conversations ("you've already explored compounding")
       via the concept registry
+- [ ] Ask about past conversations ("what did we say about X last week?"): a `recall` tool
+      for the lookup agent
+- [ ] See and forget what it remembers, per idea
 - [ ] Per-item sources (citations are kept per answer today)
 - [ ] More views: labeled picture, map, scatter/area charts, wide tables
 - [ ] Recall study vs a plain-text answer (does exploring beat reading?)

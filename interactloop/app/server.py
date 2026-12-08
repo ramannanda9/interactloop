@@ -31,7 +31,11 @@ class Rename(BaseModel):
 def create_app(convo: Conversation, llm_label: str | None = None, clock=time.time) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
+        # Load the embedding model now, not on the first question (a few seconds).
+        warm = asyncio.create_task(convo.memory.warm()) if convo.memory is not None else None
         yield
+        if warm is not None and not warm.done():
+            warm.cancel()
         for name in ("searcher", "browser"):  # MCP servers are child processes
             child = getattr(convo.responder, name, None)
             if child is not None:
