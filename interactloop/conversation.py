@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import re
 import sqlite3
 import time
@@ -39,6 +40,8 @@ from ag_ui.core import (
     TextMessageEndEvent,
     TextMessageStartEvent,
 )
+
+log = logging.getLogger(__name__)
 
 HISTORY_TURNS = 6
 MAX_OUTPUT_IN_HISTORY = 1500  # of a "!" command's output, for follow-up questions
@@ -156,10 +159,13 @@ def empty_state() -> dict[str, Any]:
 
 
 class Conversation:
-    def __init__(self, store: ThreadStore, responder: Responder | None, clock=time.time) -> None:
+    def __init__(
+        self, store: ThreadStore, responder: Responder | None, clock=time.time, memory: Any = None
+    ) -> None:
         self.store = store
         self.responder = responder
         self._now = clock
+        self.memory = memory  # interactloop.memory.Memory: ideas met in other conversations
 
     async def run(self, inp: RunAgentInput) -> AsyncIterator[BaseEvent]:
         """One AG-UI run. Always ends with RUN_FINISHED or RUN_ERROR."""
@@ -175,8 +181,14 @@ class Conversation:
                     "No LLM is configured. Restart with `interactloop serve --provider …`."
                 )
             props = inp.forwarded_props if isinstance(inp.forwarded_props, dict) else {}
-            _note_opened(state, props.get("opened"))
+            tapped = _note_opened(state, props.get("opened"))
             slot, entry, payload = self._plan(state, inp, props)
+            # Ideas from other conversations: the model sees what they were, the links to
+            # where they came up stay here, for the ones the answer says it built on.
+            familiar = await self._familiar(payload, thread_id)
+            links = {f["concept"].lower(): f.pop("link") for f in familiar}
+            if familiar:
+                payload["FAMILIAR"] = familiar
 
             parent = slot.rpartition("/")[0]
             if not _exists(state, parent):  # an item's first question creates its list
@@ -217,6 +229,11 @@ class Conversation:
 
             if answer.get("fixes") and not _has_code(state, answer["fixes"]):
                 answer = {k: v for k, v in answer.items() if k != "fixes"}
+            concepts = answer.pop("concepts", None) or []
+            built_on = [links[n.lower()] | {"concept": n} for n in answer.pop("built_on", None) or []
+                        if n.lower() in links]  # fmt: skip
+            if built_on:
+                answer["builds_on"] = built_on
             done = {**entry, **answer}
             _set(state, slot, done)
             self.store.put(thread_id, state, self._now())
@@ -227,6 +244,34 @@ class Conversation:
             if pending is not None:
                 yield _delta("remove", pending)
             yield RunErrorEvent(type=EventType.RUN_ERROR, message=_describe(exc))
+            return
+        # After the answer is on screen: what it explained and what they opened, for later
+        # conversations. Never a reason for the run to fail.
+        if self.memory is not None:
+            action = str(props.get("action") or "ask")
+            kind = {"deeper": "deeper", "explain": "explain"}.get(action, "asked")
+            try:
+                for path in tapped:
+                    item = _item_at(state, path)
+                    await self.memory.opened(thread_id, path, item["label"], item["detail"])
+                if concepts:
+                    await self.memory.record(thread_id, slot, kind, concepts)
+            except Exception:
+                log.warning("couldn't remember this turn", exc_info=True)
+
+    async def _familiar(self, payload: dict[str, Any], thread_id: str) -> list[dict[str, Any]]:
+        """Ideas from other conversations this request bears on (none for a "!" command)."""
+        if self.memory is None or payload.get("COMMAND"):
+            return []
+        deeper = payload.get("DEEPER") or {}
+        text = str(payload.get("QUESTION") or "") or " ".join(
+            str(deeper.get(k) or "") for k in ("item", "detail", "question")
+        )
+        try:
+            return await self.memory.familiar(text, thread_id)
+        except Exception:
+            log.warning("couldn't look up earlier conversations", exc_info=True)
+            return []
 
     # ── building the request ──────────────────────────────────────────────────
 
@@ -382,14 +427,18 @@ def _label_at(state: dict, path: str) -> str | None:
         return None
 
 
-def _note_opened(state: dict, paths: Any) -> None:
-    """Items the person tapped open since the last run — the quiet signal of interest."""
+def _note_opened(state: dict, paths: Any) -> list[str]:
+    """Items the person tapped open since the last run — the quiet signal of interest.
+    → the ones new this time."""
     if not isinstance(paths, list):
-        return
+        return []
+    new: list[str] = []
     for p in paths:
         if isinstance(p, str) and p not in state["opened"] and _label_at(state, p):
             state["opened"].append(p)
+            new.append(p)
     del state["opened"][:-MAX_OPENED]
+    return new
 
 
 def _history(state: dict) -> list[dict[str, Any]]:

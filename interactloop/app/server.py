@@ -31,7 +31,11 @@ class Rename(BaseModel):
 def create_app(convo: Conversation, llm_label: str | None = None, clock=time.time) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI):
+        # Load the embedding model now, not on the first question (a few seconds).
+        warm = asyncio.create_task(convo.memory.warm()) if convo.memory is not None else None
         yield
+        if warm is not None and not warm.done():
+            warm.cancel()
         for name in ("searcher", "browser"):  # MCP servers are child processes
             child = getattr(convo.responder, name, None)
             if child is not None:
@@ -72,6 +76,7 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
             "can_answer": convo.responder is not None,
             "web_search": bool(getattr(convo.responder, "web_search", False)),
             "web": _describe(convo.responder),
+            "memory": convo.memory is not None,
         }
 
     @app.get("/api/usage")
@@ -118,6 +123,22 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
     async def restore(thread_id: str) -> dict:
         if not convo.store.restore(thread_id, clock()):
             raise HTTPException(404, "too late to restore")
+        return {"ok": True}
+
+    @app.get("/api/memory")
+    async def memory() -> list[dict]:
+        """What it remembers across conversations: each idea, and where it came up."""
+        if convo.memory is None:
+            return []
+        convo.store.list(clock())  # purge threads past their undo window first
+        convo.memory.purge()
+        return convo.memory.overview()
+
+    @app.delete("/api/memory/{concept_id}")
+    async def forget(concept_id: str) -> dict:
+        async with lock:  # never mid-run
+            if convo.memory is None or not convo.memory.forget(concept_id):
+                raise HTTPException(404, "nothing remembered by that id")
         return {"ok": True}
 
     @app.post("/api/agent")

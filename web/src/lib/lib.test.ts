@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { changedLines } from "./diff";
 import { niceTicks, tickFormat, withUnit } from "./format";
 import { parseFormula } from "./formula";
-import { explored, get, turnOf } from "./paths";
+import { explored, get, itemsToOpen, turnOf } from "./paths";
 
 describe("formula", () => {
   // Expected values computed with interactloop.views.evaluate (Python precedence).
@@ -73,5 +73,16 @@ describe("changedLines", () => {
   });
   it("is empty for identical code and ignores trailing spaces", () => {
     expect(changedLines("a\nb", "a  \nb").size).toBe(0);
+  });
+});
+
+describe("itemsToOpen", () => {
+  it("opens every item on the way down to an answer or item", () => {
+    expect(itemsToOpen("/turns/0")).toEqual([]);
+    expect(itemsToOpen("/turns/0/view/items/2/more/0")).toEqual(["/turns/0/view/items/2"]);
+    expect(itemsToOpen("/turns/1/view/items/0/more/1/view/rows/3")).toEqual([
+      "/turns/1/view/items/0",
+      "/turns/1/view/items/0/more/1/view/rows/3",
+    ]);
   });
 });

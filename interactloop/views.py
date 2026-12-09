@@ -30,6 +30,7 @@ MAX_SAY = 6000  # a safety bound, not a style rule: length is the model's call
 MAX_ITEMS = 8
 MAX_COMMANDS = 2  # suggested for the person to run in their folder
 MAX_FOLLOWUPS = 3
+MAX_CONCEPTS = 4  # ideas an answer explained, for memory across conversations
 MAX_SERIES = 3  # categorical palette validates all-pairs for 3 slots
 MAX_POINTS = 60
 MAX_CODE_LINES = 40
@@ -52,7 +53,8 @@ class ViewError(ValueError):
 
 
 def validate_answer(data: dict[str, Any]) -> dict[str, Any]:
-    """`{"view"?, "code"?, "lang"?, "fixes"?, "followups"?}` → normalized copy, or ViewError.
+    """`{"view"?, "code"?, "lang"?, "fixes"?, "followups"?, "commands"?, "concepts"?}` →
+    normalized copy, or ViewError.
 
     A view is optional: talk when talking is enough. `code` is a snippet shown under the
     text; `fixes` names the earlier code it corrects (a state path, checked by the caller).
@@ -80,7 +82,26 @@ def validate_answer(data: dict[str, Any]) -> dict[str, Any]:
     commands = [c for c in commands if c and "\n" not in c and len(c) <= 200][:MAX_COMMANDS]
     if commands:
         out["commands"] = commands
+    if concepts := _concepts(data.get("concepts")):
+        out["concepts"] = concepts
+    built_on = [str(b).strip()[:60] for b in data.get("built_on") or [] if isinstance(b, str)]
+    if built_on := [b for b in built_on if b][:MAX_CONCEPTS]:
+        out["built_on"] = built_on  # names from FAMILIAR; the caller keeps only real ones
     return out
+
+
+def _concepts(raw: Any) -> list[dict[str, str]]:
+    """The ideas an answer explained, for memory: never a reason to reject the answer, so
+    anything malformed is just left out."""
+    out: list[dict[str, str]] = []
+    for c in raw if isinstance(raw, list) else []:
+        if not isinstance(c, dict):
+            continue
+        name = re.sub(r"\s+", " ", str(c.get("name") or "")).strip()[:60]
+        summary = re.sub(r"\s+", " ", str(c.get("summary") or "")).strip()[:160]
+        if name and name.lower() not in {o["name"].lower() for o in out}:
+            out.append({"name": name, "summary": summary})
+    return out[:MAX_CONCEPTS]
 
 
 def validate_view(view: Any) -> dict[str, Any]:

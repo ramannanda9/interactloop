@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Answer } from "./components/Answer";
+import { Answer, day } from "./components/Answer";
 import { turnOf } from "./lib/paths";
 import { useLoop } from "./loop";
 import type { ThreadState } from "./types";
@@ -143,7 +143,66 @@ function Sidebar({ onPick }: { onPick: () => void }) {
           </li>
         ))}
       </ul>
+      {loop.memory && <Remembers onPick={onPick} />}
     </nav>
+  );
+}
+
+/** What it remembers across conversations: each idea, where it came up, and a way to forget
+ * it. Ideas are only ever shown as having come up, never as known. */
+function Remembers({ onPick }: { onPick: () => void }) {
+  const loop = useLoop();
+  const [open, setOpen] = useState(false);
+  return (
+    <section className="remembers">
+      <button className="remembers-head" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="chev" aria-hidden="true">
+          ›
+        </span>
+        What it remembers{loop.ideas.length ? ` (${loop.ideas.length})` : ""}
+      </button>
+      {open && (
+        <ul>
+          {!loop.ideas.length && (
+            <li className="none">Ideas your answers explain show up here, to build on in other conversations.</li>
+          )}
+          {loop.ideas.map((idea) => (
+            <li key={idea.id} className="idea-row">
+              <div className="idea-main">
+                <span className="idea-name" title={idea.summary}>
+                  {idea.name}
+                </span>
+                <span className="idea-meta">
+                  {idea.times > 1 ? `${idea.times}× · ` : ""}
+                  {day(idea.last)}
+                  {idea.explored ? " · explored" : ""}
+                </span>
+                {idea.places.map((p) => (
+                  <button
+                    key={p.thread}
+                    className="idea-place"
+                    disabled={loop.busy}
+                    title={`Open “${p.title}” where it came up`}
+                    onClick={() => (loop.goTo(p), onPick())}
+                  >
+                    {p.title}
+                  </button>
+                ))}
+              </div>
+              <button
+                className="act"
+                aria-label={`Forget “${idea.name}”`}
+                title="Forget: later conversations won't build on it"
+                disabled={loop.busy}
+                onClick={() => loop.forget(idea.id)}
+              >
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

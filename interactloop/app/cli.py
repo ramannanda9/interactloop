@@ -21,6 +21,7 @@ from pathlib import Path
 from interactloop.conversation import Conversation, ThreadStore
 from interactloop.files import usable_root
 from interactloop.llm.providers import PROVIDERS
+from interactloop.memory import EMBEDDER, LLMJudge, Memory, load_embedder
 from interactloop.settings import ConfigError, SearchConfig, load_config
 
 DEFAULT_HOME = Path(os.environ.get("INTERACTLOOP_HOME", Path.home() / ".interactloop"))
@@ -33,9 +34,12 @@ def build_conversation(
     web_search: bool = True,
     config: SearchConfig | None = None,
     root: Path | None = None,
+    embedder: str | None = EMBEDDER,
 ) -> tuple[Conversation, str | None]:
-    """`root`: the folder the lookup agent may look through (None: no local files)."""
-    responder, label = None, None
+    """`root`: the folder the lookup agent may look through (None: no local files).
+    `embedder`: the model that matches ideas across conversations ("names": exact names
+    only; None: no memory across conversations)."""
+    responder, label, memory = None, None, None
     config = config or SearchConfig()
     if not web_search:
         config.mode, config.fetch = "off", False
@@ -61,12 +65,24 @@ def build_conversation(
                 files=LocalFiles(root) if root else None,
             )
             responder.search_model = small[1] if small else None
+            if embedder is not None:
+                memory = Memory(
+                    db or _default_db(),
+                    embedder=None if embedder == "names" else load_embedder(embedder),
+                    judge=LLMJudge(small[0] if small else llm, responder.meter),
+                )
+                if embedder != "names" and memory.embedder is None:
+                    print(
+                        "note: memory across conversations matches exact names only;"
+                        ' pip install -e ".[memory]" to match ideas by meaning',
+                        file=sys.stderr,
+                    )
         except ProviderError as exc:
             if provider != "auto":
                 sys.exit(f"error: {exc}")
             print(f"note: {exc}\n      Running without an LLM.", file=sys.stderr)
 
-    return Conversation(ThreadStore(db or _default_db()), responder), label
+    return Conversation(ThreadStore(db or _default_db()), responder, memory=memory), label
 
 
 def _default_db() -> str:
@@ -113,6 +129,19 @@ def main(argv: list[str] | None = None) -> None:
     serve.add_argument(
         "--no-files", dest="files", action="store_false", help="never read local files"
     )
+    serve.add_argument(
+        "--embedder",
+        default=EMBEDDER,
+        metavar="MODEL",
+        help="sentence-transformers model that matches ideas across conversations"
+        f" (default {EMBEDDER}; 'names': exact names only)",
+    )
+    serve.add_argument(
+        "--no-memory",
+        dest="memory",
+        action="store_false",
+        help="don't use or keep what earlier conversations covered",
+    )
     args = parser.parse_args(argv)
 
     import uvicorn
@@ -143,7 +172,13 @@ def main(argv: list[str] | None = None) -> None:
         if root is None:
             print(f"note: no local files ({why}); use --root FOLDER to pick one", file=sys.stderr)
     convo, label = build_conversation(
-        args.provider, args.model, args.db, args.web_search, config, root
+        args.provider,
+        args.model,
+        args.db,
+        args.web_search,
+        config,
+        root,
+        embedder=args.embedder if args.memory else None,
     )
     print(
         f"interactloop → http://127.0.0.1:{args.port}  (LLM: {label or 'none'};"
@@ -189,7 +224,12 @@ def describe_web(convo: Conversation) -> str:
     search += (
         " (and a browser for pages built by JavaScript)" if getattr(r, "browser", None) else ""
     )
-    return search + (f"; files: {d['folder']}" if d.get("folder") else "")
+    search += f"; files: {d['folder']}" if d.get("folder") else ""
+    memory = convo.memory
+    if memory is not None:
+        how = getattr(memory.embedder, "model_name", None)
+        search += f"; remembers across conversations ({how or 'by name'})"
+    return search
 
 
 if __name__ == "__main__":

@@ -59,7 +59,9 @@ Format, exactly:
 {{"view": <optional, one view below>, "code": "<optional snippet>", "lang": "python",
   "fixes": "<optional: the 'at' of the CODE entry this corrects>",
   "commands": ["<optional, only when told you can: commands to suggest>"],
-  "followups": ["0-3 natural next questions, under 9 words each"]}}
+  "followups": ["0-3 natural next questions, under 9 words each"],
+  "concepts": [{{"name": "short noun phrase", "summary": "one plain sentence"}}],
+  "built_on": ["<only with FAMILIAR: the concepts from it this reply builds on>"]}}
 
 Choosing the reply:
 - Talk naturally, like a knowledgeable friend: as long as the answer needs and no longer.
@@ -78,6 +80,9 @@ Choosing the reply:
   corrected snippet with "fixes" set to that snippet's "at" from CODE. Change only what
   needs changing, so the fix is easy to spot.
 - Followups only when there's an obvious next step; none after a simple correction.
+- Concepts: the 1-4 ideas this reply actually explains (not ones it only mentions), by
+  their usual name ("compound interest", "TCP handshake"), each with one plain sentence.
+  None for small talk, a correction, or a reply about the conversation itself.
 
 Views (pick the one that matches the SHAPE of the answer):
 - steps     a process or how-to, in order
@@ -202,6 +207,23 @@ Sources:
   current or specific. Only when a current fact the question asks for isn't in SOURCES,
   say what you couldn't find in one short clause ("I couldn't find which case it was"),
   never that you can't see recent things: you searched.
+"""
+
+# Appended when the request carries FAMILIAR (ideas met in earlier conversations).
+FAMILIAR_RULES = """
+
+What they've seen before:
+- FAMILIAR lists ideas that came up in their earlier conversations and bear on this one:
+  when last, in which conversation, how many times, and whether they explored it (opened
+  it, went deeper, asked about it).
+- Build on them: don't re-explain from scratch what they've already been walked through;
+  a short reminder is enough, and you can point back ("like the compounding chart in
+  'Mortgage math'"). Explain anything new in full.
+- Never say they know, understand or remember something: only that it came up. Never quiz
+  them. Leave out entries that don't bear on the question, and don't mention FAMILIAR.
+- List in "built_on" the FAMILIAR concepts (their exact "concept" names) that this reply
+  actually builds on or points back to; they're shown as links to where they came up.
+  None if it doesn't use them.
 """
 
 # Appended when the person works in a local folder (they can run commands there with "!").
