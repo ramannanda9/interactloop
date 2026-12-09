@@ -330,6 +330,25 @@
     stroke-width: 2.5px !important; fill: var(--accent-bg) !important; }
   .diagram .drawing .messageText:hover, .diagram .drawing .messageText.picked { fill: var(--accent) !important;
     font-weight: 700; }
+  /* A played diagram: the lit shape, the dot running along the arrow, and the controls */
+  .diagram .drawing g.node.lit :is(rect, polygon, circle, path) { stroke: var(--accent) !important;
+    stroke-width: 3px !important; fill: var(--accent-bg) !important; transition: fill .2s, stroke-width .2s; }
+  .diagram .drawing g.cluster.lit > rect { stroke: var(--accent) !important; stroke-width: 2.5px !important; }
+  .diagram .drawing .walk-dot { fill: var(--accent); stroke: var(--surface); stroke-width: 2px; pointer-events: none; }
+  .walk { position: sticky; bottom: 0; z-index: 1; margin: 0 0 12px; padding: 8px 0 4px; background: var(--surface); }
+  .diagram .drawing :is(g.node, g.cluster) { scroll-margin: 72px 0 150px; }
+  .walk-controls { display: flex; align-items: center; gap: 6px; }
+  .walk-controls button { font: inherit; font-size: 14px; min-width: 32px; height: 32px; padding: 0 10px;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); cursor: pointer; }
+  .walk-controls button:disabled { opacity: .4; cursor: default; }
+  .walk-controls .walk-play { display: inline-flex; align-items: center; gap: 6px; font-weight: 600;
+    color: #fff; background: var(--accent); border-color: var(--accent); }
+  .walk-controls input[type="range"] { flex: 1; min-width: 60px; accent-color: var(--accent); }
+  .walk-count { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .walk-note { min-height: 2.8em; margin: 8px 0 0; padding: 8px 12px; border-left: 3px solid var(--accent);
+    background: var(--soft); border-radius: 0 8px 8px 0; }
+  .walk-pass { display: inline-block; margin-right: 8px; font-size: 12px; font-weight: 700; color: var(--accent);
+    font-variant-numeric: tabular-nums; }
   .muted { color: var(--muted); }
 
   /* Math (native MathML from KaTeX) */

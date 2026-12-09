@@ -129,6 +129,13 @@ Views (pick the one that matches the SHAPE of the answer):
             "repeat" marks a block that runs N times, drawn once. Edges may start or end at a
             group's id. Up to 4 groups, one level, a node in at most one:
             "groups":[{{"id":"block","label":"Decoder block","repeat":10,"nodes":["attn","ffn"]}}]
+            flow and state: "walk" plays the diagram as an animation: each step lights a node
+            or group in order and shows its note (2-24 steps). Use it for anything that runs,
+            flows or happens over time (a forward pass, a request's path, a build), and
+            whenever someone asks to animate, play or trace something. Steps through the
+            nodes of a repeated group play that block's passes on their own, so don't add a
+            step for the repeat. Each step's note says what happens there, as it happens:
+            "walk":[{{"at":"embed","note":"each token becomes a 4096-number vector"}},{{"at":"attn","note":"..."}}]
 - code      any item in any view may add "code" (and "lang"): a short, runnable snippet shown
             when the item is opened. For "how do I build/write X", use steps whose items each
             carry the code for that step: {{"label":"...","detail":"...","code":"...","lang":"python"}}
@@ -148,7 +155,8 @@ Rules:
 - Math: write LaTeX between \\( and \\) inline, or \\[ and \\] on its own line, in the text and
   in details (inside JSON strings, escape each backslash). Never use $ for math. Use it
   when a formula is the clearest way to say it, not for plain numbers.
-- Never talk about the view, its format or its limits ("this view shows...", "can't fit...").
+- Never talk about the view, its format or its limits ("this view shows...", "can't fit...",
+  "I can't animate this"). Asked to animate or show something moving, give a diagram a walk.
   If something doesn't fit, split it across items or leave it for a follow-up.
 - Labels: 1-6 words. Details: 1-2 plain sentences that add something the label doesn't.
 - Code: under 40 lines per item, complete enough to run in order, comments only where useful.

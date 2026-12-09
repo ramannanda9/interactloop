@@ -534,6 +534,8 @@ def _outline(view: dict) -> dict[str, Any]:
             out["groups"] = [
                 g["label"] + (f" x{g['repeat']}" if g.get("repeat") else "") for g in view["groups"]
             ]
+        if view.get("walk"):
+            out["walk"] = [st["note"] for st in view["walk"]]
         if view["kind"] == "sequence":
             out["messages"] = [e["label"] for e in view["edges"]]
     if view["type"] == "whatif":

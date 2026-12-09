@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { splitMath } from "./math";
 import { esc, nodeIndex, toMermaid } from "./mermaid";
+import { edgeEnds, walkFrames } from "./walk";
 import type { Diagram } from "../types";
 
 const node = (id: string, label: string) => ({ id, label, detail: "d" });
@@ -84,5 +85,38 @@ describe("splitMath", () => {
       { tex: "a^2", display: true },
     ]);
     expect(splitMath("no math, $3 and \\( unclosed")).toEqual([{ text: "no math, $3 and \\( unclosed" }]);
+  });
+});
+
+describe("walkFrames", () => {
+  const stack = (repeat?: number): Diagram => ({
+    type: "diagram",
+    kind: "flow",
+    nodes: [node("embed", "Embed"), node("mix", "Mix"), node("ffn", "FFN"), node("head", "Head")],
+    groups: [{ id: "block", label: "Block", nodes: ["mix", "ffn"], ...(repeat ? { repeat } : {}) }],
+    edges: [
+      { from: "embed", to: "block" },
+      { from: "mix", to: "ffn" },
+      { from: "block", to: "head" },
+    ],
+    walk: ["embed", "mix", "ffn", "head"].map((at) => ({ at, note: at })),
+  });
+  const seq = (v: Diagram) =>
+    walkFrames(v).map((f) => f.at + (f.pass ? `${f.pass.skipped ? "~" : ""}${f.pass.n}/${f.pass.of}` : ""));
+
+  it("plays each step once outside a repeated block", () => {
+    expect(seq(stack())).toEqual(["embed", "mix", "ffn", "head"]);
+  });
+
+  it("plays every pass of a short block, and the first two and last of a long one", () => {
+    expect(seq(stack(2))).toEqual(["embed", "mix1/2", "ffn1/2", "mix2/2", "ffn2/2", "head"]);
+    expect(seq(stack(40))).toEqual(
+      ["embed", "mix1/40", "ffn1/40", "mix2/40", "ffn2/40", "mix~40/40", "ffn~40/40", "head"],
+    );
+  });
+
+  it("finds the arrow into or out of a whole group", () => {
+    expect(edgeEnds(stack(), "embed", "mix")).toEqual([["n0"], ["n1", "g0"]]);
+    expect(edgeEnds(stack(), "ffn", "head")).toEqual([["n2", "g0"], ["n3"]]);
   });
 });

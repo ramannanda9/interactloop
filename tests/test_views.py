@@ -394,6 +394,42 @@ def test_only_flow_diagrams_have_groups() -> None:
     assert "groups" not in v
 
 
+WALK = [
+    {"at": "embed", "note": "Each token becomes a vector."},
+    {"at": "gdn", "note": "Mixes in what came before."},
+    {"at": "qsa", "note": "Looks back at a few far tokens."},
+    {"at": "head", "note": "Scores every next token."},
+]
+
+
+def test_a_walk_plays_a_diagram_through_its_nodes_and_groups() -> None:
+    v = validate_view({**STACK, "walk": [*WALK, {"at": "block", "note": "Again, ten times."}]})
+    assert [s["at"] for s in v["walk"]] == ["embed", "gdn", "qsa", "head", "block"]
+    assert v["walk"][0] == {"at": "embed", "note": "Each token becomes a vector."}
+    assert "walk" not in validate_view(STACK)
+    # a sequence diagram's messages already play in order
+    assert "walk" not in validate_view({**SEQ, "walk": WALK})
+
+
+@pytest.mark.parametrize(
+    ("walk", "message"),
+    [
+        ([WALK[0]], "2-24 steps"),
+        (WALK * 7, "2-24 steps"),
+        ("embed, head", "2-24 steps"),
+        (
+            [WALK[0], {"at": "nowhere", "note": "x"}],
+            r"walk\[1\]\.at 'nowhere' is not a node or group",
+        ),
+        ([WALK[0], {"at": "head"}], r"walk\[1\]\.note"),
+        ([WALK[0], {"at": "head", "note": "x" * 141}], r"walk\[1\]\.note"),
+    ],
+)
+def test_bad_walks_say_how_to_fix(walk, message) -> None:
+    with pytest.raises(ViewError, match=message):
+        validate_view({**STACK, "walk": walk})
+
+
 NUMBERS = {
     "type": "compare",
     "title": "Numbers",

@@ -79,7 +79,10 @@ export interface Diagram {
   edges: DiagramEdge[];
   /** Flow only: boxes around nodes; edges may start or end at a group's id. */
   groups?: DiagramGroup[];
+  /** Flow and state: the order the diagram plays in, a node or group id per step. */
+  walk?: WalkStep[];
 }
+export interface WalkStep { at: string; note: string }
 /** A stage, a layer, or a block that runs `repeat` times (drawn once). */
 export interface DiagramGroup { id: string; label: string; nodes: string[]; repeat?: number }
 /** Two or three views shown together, each with its own title. Never nested. */

@@ -44,6 +44,8 @@ MAX_NODES = 12
 MAX_EDGES = 16
 MAX_GROUPS = 4  # boxes around nodes in a flow diagram ("block x10")
 MAX_REPEAT = 10_000
+MIN_WALK, MAX_WALK = 2, 24  # steps a played diagram goes through ("a token's trip")
+MAX_NOTE = 140
 MIN_PANELS, MAX_PANELS = 2, 3  # views shown together in one answer
 STATE_ENDS = "[*]"  # a state diagram's start/end marker, allowed as an edge's from/to
 
@@ -443,7 +445,26 @@ def _diagram(view: dict) -> dict:
         out["direction"] = "LR" if str(view.get("direction", "")).upper() == "LR" else "TD"
         if groups:
             out["groups"] = groups
+    if kind != "sequence" and view.get("walk"):  # a sequence diagram already plays in order
+        out["walk"] = _walk(view["walk"], ids)
     return out
+
+
+def _walk(raw: Any, ids: set[str]) -> list[dict]:
+    """The order a flow or state diagram is played in: each step lights a node or group and
+    says what happens there. Steps inside a repeated group play that block's passes."""
+    if not isinstance(raw, list) or not MIN_WALK <= len(raw) <= MAX_WALK:
+        raise ViewError(f"view.walk must list {MIN_WALK}-{MAX_WALK} steps")
+    steps = []
+    for i, st in enumerate(raw):
+        where = f"walk[{i}]"
+        if not isinstance(st, dict):
+            raise ViewError(f"{where} must be an object")
+        at = str(st.get("at", "")).strip()
+        if at not in ids:
+            raise ViewError(f"{where}.at {at!r} is not a node or group id")
+        steps.append({"at": at, "note": _text(st.get("note"), f"{where}.note", MAX_NOTE)})
+    return steps
 
 
 def _groups(view: dict, node_ids: set[str]) -> list[dict]:
