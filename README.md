@@ -139,8 +139,10 @@ pip install -e ".[memory]"     # match ideas by meaning (else: by exact name onl
   is smaller (90 MB) but misses leaps like "rule of 72" → compound interest.
 - **You can see it.** An answer that builds on earlier ideas says so under it: *Builds on:
   compound interest · Mortgage math · 3 Dec*, and each opens that conversation at the spot
-  where it came up. **What it remembers**, at the bottom of the sidebar, lists every idea with
-  where it came up, and × forgets one.
+  where it came up. × on one forgets the idea, so later answers won't build on it.
+- **Search finds conversations by what they explained.** The search box in the sidebar
+  matches titles as you type, and ideas by name or meaning: "how money doubles" finds the
+  conversation that explained the rule of 72, with a link to the spot.
 - **Deleting a conversation forgets what it taught**, at once (and undo brings it back).
 - **All of it stays in the same SQLite file.** `--no-memory` turns it off.
 

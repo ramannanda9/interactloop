@@ -105,7 +105,7 @@ export interface Answer {
   sources?: Source[];
   followups?: string[];
   /** Ideas from earlier conversations this answer built on, linked to where they came up. */
-  builds_on?: (Place & { concept: string })[];
+  builds_on?: (Place & { concept: string; id?: string })[];
   pending?: boolean;
 }
 
@@ -119,19 +119,8 @@ export interface Place {
   last: number;
 }
 
-/** One idea remembered across conversations, from /api/memory. */
-export interface Idea {
-  id: string;
-  name: string;
-  summary: string;
-  /** How many times an answer explained it. */
-  times: number;
-  /** Opened it, went deeper, or asked about it. */
-  explored: boolean;
-  last: number;
-  /** Newest first, one per conversation. */
-  places: Place[];
-}
+/** Where an idea matching a search came up, from /api/memory/search. */
+export type Found = Place & { id: string; concept: string };
 
 export interface ThreadState {
   turns: (Answer & { ask: string })[];

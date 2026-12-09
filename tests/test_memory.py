@@ -104,6 +104,7 @@ def test_what_one_conversation_explained_is_familiar_in_another(db) -> None:
             "times": 1,
             # where it came up, for a link; the conversation strips it before the prompt
             "link": {
+                "id": got[0]["link"]["id"],
                 "thread": "a",
                 "title": "Mortgage math",
                 "path": "/turns/0",
@@ -251,6 +252,7 @@ def test_an_answer_links_the_earlier_ideas_it_built_on(db) -> None:
     assert turn["builds_on"] == [  # only real ones, linked to where they came up
         {
             "concept": "Compound interest",
+            "id": turn["builds_on"][0]["id"],  # so the link can forget it
             "thread": "a",
             "title": "What is compound interest?",
             "path": "/turns/0",
@@ -260,7 +262,7 @@ def test_an_answer_links_the_earlier_ideas_it_built_on(db) -> None:
     assert "built_on" not in turn
 
 
-def test_the_page_lists_what_it_remembers_and_can_forget_it(db) -> None:
+def test_the_page_finds_conversations_by_idea_and_can_forget_one(db) -> None:
     from fastapi.testclient import TestClient
 
     from interactloop.app.server import create_app
@@ -273,13 +275,40 @@ def test_the_page_lists_what_it_remembers_and_can_forget_it(db) -> None:
 
     client = TestClient(create_app(convo, "fake:model"), base_url="http://127.0.0.1")
     assert client.get("/api/info").json()["memory"] is True
-    [idea] = client.get("/api/memory").json()
-    assert idea["name"] == "compound interest" and idea["times"] == 1
-    assert idea["places"] == [
-        {"thread": "a", "title": "What is compound interest?", "path": "/turns/0",
-         "last": idea["last"]}
-    ]  # fmt: skip
-    assert client.delete(f"/api/memory/{idea['id']}").json() == {"ok": True}
-    assert client.get("/api/memory").json() == []
+
+    def search(q):
+        return client.get("/api/memory/search", params={"q": q}).json()
+
+    [hit] = search("interest")  # by name
+    assert hit == {
+        "id": hit["id"],
+        "concept": "compound interest",
+        "thread": "a",
+        "title": "What is compound interest?",
+        "path": "/turns/0",
+        "last": hit["last"],
+    }
+    assert search("grow my savings") == [hit]  # by meaning
+    assert search("vaccines") == [] and search("  ") == []
+
+    assert client.delete(f"/api/memory/{hit['id']}").json() == {"ok": True}
+    assert search("interest") == []
     assert asyncio.run(mem.familiar("compounding", "b")) == []
-    assert client.delete(f"/api/memory/{idea['id']}").status_code == 404
+    assert client.delete(f"/api/memory/{hit['id']}").status_code == 404
+
+
+def test_search_puts_named_ideas_first_and_skips_deleted_conversations(db) -> None:
+    store = ThreadStore(db)
+    _thread(store, "a", "Mortgage math")
+    _thread(store, "b", "Savings")
+    mem = Memory(db, embedder=FakeEmbedder())
+    asyncio.run(mem.record("a", "/turns/0", "asked", [{"name": "compounding"}]))
+    asyncio.run(mem.record("b", "/turns/0/view/items/1", "deeper", [{"name": "simple interest"}]))
+    found = asyncio.run(mem.search("simple interest"))
+    # named first, then close in meaning (compounding is 45° away: 0.71)
+    assert [(f["concept"], f["thread"]) for f in found] == [
+        ("simple interest", "b"),
+        ("compounding", "a"),
+    ]
+    store.delete("b", now=10.0)
+    assert [f["concept"] for f in asyncio.run(mem.search("simple interest"))] == ["compounding"]

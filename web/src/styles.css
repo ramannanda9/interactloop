@@ -267,31 +267,30 @@
   }
   @media (hover: none) { .sidebar .act { opacity: 1; } }
 
-  /* What it remembers: at the bottom of the sidebar, folded until opened */
-  .sidebar > ul { flex: 1; }
-  .remembers { flex: none; border-top: 1px solid var(--line); display: flex; flex-direction: column;
-    max-height: 45%; min-height: 0; }
-  .remembers-head { display: flex; align-items: center; gap: 6px; padding: 10px 14px; font-size: 13px;
-    color: var(--muted); text-align: left; }
-  .remembers-head:hover { color: var(--ink); }
-  .remembers-head .chev { display: inline-block; transition: transform .15s; }
-  .remembers-head[aria-expanded="true"] .chev { transform: rotate(90deg); }
-  .remembers ul { padding-bottom: 10px; }
-  .sidebar .idea-row { align-items: flex-start; padding: 6px 4px 6px 10px; background: none; }
-  .sidebar .idea-row:hover { background: var(--soft); }
-  .idea-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-  .idea-name { font-size: 14px; }
-  .idea-meta { font-size: 12px; color: var(--muted); }
-  .idea-place { text-align: left; font-size: 12px; color: var(--accent); white-space: nowrap; overflow: hidden;
-    text-overflow: ellipsis; padding: 0; }
-  .idea-place:hover:not(:disabled) { text-decoration: underline; }
-  .sidebar .idea-row:hover .act, .sidebar .idea-row .act:focus-visible { opacity: 1; }
+  /* Search: titles, and the ideas a conversation explained */
+  .sidebar .search { margin: 0 10px 8px; padding: 7px 10px; font: inherit; font-size: 14px; color: var(--ink);
+    background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  .sidebar .search:focus { outline: none; border-color: var(--accent); }
+  .sidebar li.has-via { flex-wrap: wrap; }
+  .sidebar .via { order: 1; flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 0 10px 8px; margin-top: -4px; }
+  .sidebar .via-idea { font-size: 12px; color: var(--accent); padding: 0; }
+  .sidebar .via-idea:hover:not(:disabled) { text-decoration: underline; }
 
   /* An answer's "Builds on": ideas from earlier conversations, each a link to where it came up */
   .builds-on { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
   .builds-head { color: var(--muted); margin-right: 2px; }
-  .chipbtn.idea { font-size: 13px; padding: 4px 10px; }
-  .chipbtn.idea .where { color: var(--muted); }
+  .idea-chip { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 999px;
+    background: var(--surface); font-size: 13px; }
+  .idea-chip:hover { border-color: var(--accent); }
+  .idea-open { padding: 4px 4px 4px 10px; text-align: left; }
+  .idea-chip .idea-open:last-child { padding-right: 10px; }
+  .idea-open:hover:not(:disabled) { color: var(--accent); }
+  .idea-open .where { color: var(--muted); }
+  .idea-forget { width: 22px; height: 22px; margin-right: 3px; border-radius: 999px; color: var(--muted); opacity: 0; }
+  .idea-chip:hover .idea-forget, .idea-forget:focus-visible { opacity: 1; }
+  .idea-forget:hover:not(:disabled) { background: var(--soft); color: var(--ink); }
+  @media (hover: none) { .idea-forget { opacity: 1; } }
+  .idea-chip.gone .idea-open { text-decoration: line-through; color: var(--muted); }
   /* Where a link landed: a brief highlight */
   .flash { animation: flash 1.6s ease-out; border-radius: 8px; }
   @keyframes flash { from { background: var(--accent-bg); box-shadow: 0 0 0 6px var(--accent-bg); }
