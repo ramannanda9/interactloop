@@ -37,6 +37,33 @@ describe("toMermaid", () => {
       ["stateDiagram-v2", '  state "Idle" as n0', "  [*] --> n0", "  n0 --> [*] : stop"].join("\n"),
     );
   });
+  it("draws groups as subgraphs holding their nodes, and lets edges reach a group", () => {
+    const v: Diagram = {
+      type: "diagram",
+      kind: "flow",
+      nodes: [node("embed", "Embedding"), node("gdn", "Gated DeltaNet"), node("qsa", "Sparse attention"), node("out", "Head")],
+      groups: [{ id: "block", label: "Block", repeat: 10, nodes: ["gdn", "qsa"] }],
+      edges: [
+        { from: "embed", to: "block" },
+        { from: "gdn", to: "qsa" },
+        { from: "block", to: "out" },
+      ],
+    };
+    expect(toMermaid(v)).toBe(
+      [
+        "flowchart TD",
+        '  n0["Embedding"]',
+        '  n3["Head"]',
+        '  subgraph g0["Block ×10"]',
+        '    n1["Gated DeltaNet"]',
+        '    n2["Sparse attention"]',
+        "  end",
+        "  n0 --> g0",
+        "  n1 --> n2",
+        "  g0 --> n3",
+      ].join("\n"),
+    );
+  });
   it("escapes everything Mermaid could read as syntax", () => {
     expect(esc("a:b (c) {d} <e> #f\\g\n h")).not.toMatch(/[:(){}<>\\\n]|#f/);
   });

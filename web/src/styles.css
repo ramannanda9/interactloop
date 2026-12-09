@@ -83,6 +83,9 @@
   .item .detail { margin: 0 0 8px; }
   .more { margin-top: 10px; padding-left: 12px; border-left: 2px solid var(--accent-bg); display: flex; flex-direction: column; gap: 10px; }
   .more .view { padding: 10px; }
+  /* Panels: two or three views in one answer, each in its own box with its own title */
+  .panels { display: flex; flex-direction: column; gap: 12px; }
+  .panels-title { font-size: 13px; font-weight: 600; margin: 0; }
   .more .ask { font-size: 14px; padding: 5px 11px; }
   .itemask { display: flex; gap: 6px; margin-top: 10px; }
   .itemask input { flex: 1; min-width: 0; font: inherit; font-size: 14px; color: var(--ink); background: var(--bg);

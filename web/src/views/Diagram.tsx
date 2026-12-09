@@ -45,6 +45,7 @@ export function Diagram({ view, path }: { view: DiagramT; path: string }) {
           startOnLoad: false,
           securityLevel: "strict",
           layout: "dagre", // ELK is not bundled (vite.config.ts)
+          flowchart: { subGraphTitleMargin: { top: 6, bottom: 10 } }, // a group's title clears its nodes
           theme: "base",
           darkMode: dark,
           fontFamily: getComputedStyle(document.body).fontFamily,
@@ -64,6 +65,8 @@ export function Diagram({ view, path }: { view: DiagramT; path: string }) {
             sequenceNumberColor: v("--surface"),
             edgeLabelBackground: v("--surface"),
             labelBackgroundColor: v("--surface"),
+            clusterBkg: v("--bg"),
+            clusterBorder: v("--muted"),
           },
         });
         const { svg } = await mermaid.render(`${domId}-${dark ? "d" : "l"}`, source);

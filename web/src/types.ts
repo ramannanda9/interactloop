@@ -77,9 +77,15 @@ export interface Diagram {
   direction?: "TD" | "LR";
   nodes: DiagramNode[];
   edges: DiagramEdge[];
+  /** Flow only: boxes around nodes; edges may start or end at a group's id. */
+  groups?: DiagramGroup[];
 }
+/** A stage, a layer, or a block that runs `repeat` times (drawn once). */
+export interface DiagramGroup { id: string; label: string; nodes: string[]; repeat?: number }
+/** Two or three views shown together, each with its own title. Never nested. */
+export interface Panels { type: "panels"; title?: string; panels: View[] }
 
-export type View = Steps | Cards | Timeline | Tree | Compare | Chart | Scatter | Share | WhatIf | Diagram;
+export type View = Steps | Cards | Timeline | Tree | Compare | Chart | Scatter | Share | WhatIf | Diagram | Panels;
 
 /**
  * A turn, or an answer stored under an item. `pending` while it streams. The view is

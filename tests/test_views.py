@@ -330,3 +330,94 @@ def test_share_without_bars_is_one_whole_and_rejections_say_how_to_fix() -> None
     ]:
         with pytest.raises(ViewError, match=message):
             validate_view({"type": "share", **change})
+
+
+# ── groups in flow diagrams, and panels ──────────────────────────────────────
+
+STACK = {
+    "type": "diagram",
+    "kind": "flow",
+    "nodes": [
+        {"id": "embed", "label": "Embedding", "detail": "Tokens to vectors."},
+        {"id": "gdn", "label": "3 x Gated DeltaNet + MoE", "detail": "Linear attention."},
+        {"id": "qsa", "label": "Sparse attention + MoE", "detail": "Recall over the window."},
+        {"id": "head", "label": "Output head", "detail": "Next-token logits."},
+    ],
+    "groups": [{"id": "block", "label": "Block", "repeat": 10, "nodes": ["gdn", "qsa"]}],
+    "edges": [
+        {"from": "embed", "to": "block"},
+        {"from": "gdn", "to": "qsa"},
+        {"from": "block", "to": "head", "label": "after 10"},
+    ],
+}
+
+
+def test_flow_groups_box_nodes_and_edges_can_reach_a_group() -> None:
+    v = validate_view(STACK)
+    assert v["groups"] == [{"id": "block", "label": "Block", "nodes": ["gdn", "qsa"], "repeat": 10}]
+    assert (v["edges"][0]["from"], v["edges"][0]["to"]) == ("embed", "block")
+    assert "groups" not in validate_view({**STACK, "groups": [], "edges": []})
+    assert (
+        "repeat"
+        not in validate_view(
+            {**STACK, "groups": [{"id": "g", "label": "Stage", "nodes": ["gdn"]}], "edges": []}
+        )["groups"][0]
+    )
+
+
+@pytest.mark.parametrize(
+    ("groups", "message"),
+    [
+        ([{"id": "embed", "label": "X", "nodes": ["gdn"]}], "already used"),
+        ([{"id": "g", "label": "X", "nodes": ["nope"]}], "not a node id"),
+        ([{"id": "g", "label": "X", "nodes": []}], "must list the ids"),
+        (
+            [
+                {"id": "a", "label": "X", "nodes": ["gdn"]},
+                {"id": "b", "label": "Y", "nodes": ["gdn"]},
+            ],
+            "already in another group",
+        ),
+        ([{"id": "g", "label": "X", "nodes": ["gdn"], "repeat": 1.5}], "whole number"),
+        ([{"id": "g", "label": "X", "nodes": ["gdn"], "repeat": 1}], "whole number"),
+        ([{"id": "g", "label": "", "nodes": ["gdn"]}], "label is required"),
+        ([{"id": f"g{i}", "label": "X", "nodes": []} for i in range(5)], "at most 4"),
+    ],
+)
+def test_bad_groups_say_how_to_fix(groups, message) -> None:
+    with pytest.raises(ViewError, match=message):
+        validate_view({**STACK, "groups": groups, "edges": []})
+
+
+def test_only_flow_diagrams_have_groups() -> None:
+    v = validate_view({**SEQ, "groups": [{"id": "g", "label": "X", "nodes": ["client"]}]})
+    assert "groups" not in v
+
+
+NUMBERS = {
+    "type": "compare",
+    "title": "Numbers",
+    "columns": ["Qwen3.5", "Qwen4"],
+    "rows": [{"label": "Layers", "cells": ["48", "40"], "detail": "10 blocks of 4."}],
+}
+
+
+def test_panels_show_two_or_three_views_together() -> None:
+    v = validate_view({"type": "panels", "title": "Qwen4", "panels": [STACK, NUMBERS]})
+    assert [p["type"] for p in v["panels"]] == ["diagram", "compare"]
+    assert v["panels"][1]["title"] == "Numbers" and v["title"] == "Qwen4"
+
+
+@pytest.mark.parametrize(
+    ("panels", "message"),
+    [
+        ([STACK], "2-3 views"),
+        ([STACK, NUMBERS, STACK, NUMBERS], "2-3 views"),
+        ("nope", "2-3 views"),
+        ([STACK, {"type": "panels", "panels": [STACK, NUMBERS]}], "can't hold panels"),
+        ([STACK, {**NUMBERS, "columns": []}], r"^panels\[1\]: view.columns"),
+    ],
+)
+def test_bad_panels_say_which_one_and_how_to_fix(panels, message) -> None:
+    with pytest.raises(ViewError, match=message):
+        validate_view({"type": "panels", "panels": panels})

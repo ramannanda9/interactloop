@@ -155,6 +155,30 @@ def test_deeper_lands_inside_the_tapped_item_with_context(store) -> None:
     assert payload["DEEPER"]["inside"]["items"] == ["B cells"]
 
 
+def test_items_inside_panels_go_deeper_like_any_other(store) -> None:
+    panels = {
+        "view": {
+            "type": "panels",
+            "panels": [
+                STEPS["view"],
+                {"type": "cards", "items": [{"label": "Tip", "detail": "x"}]},
+            ],
+        }
+    }
+    llm = StreamingLLM(reply("Two views.", panels), reply("More on the tip.", DEEPER))
+    convo = Conversation(store, HarnessResponder(llm))
+    collect(convo, run_input())
+    path = "/turns/0/view/panels/1/items/0"
+    events = collect(convo, run_input(action="deeper", path=path, opened=[path]))
+    assert types(events)[-1] == "RUN_FINISHED"
+    payload = json.loads(llm.calls[1]["messages"][0]["content"])
+    assert payload["DEEPER"]["item"] == "Tip"
+    assert [p["type"] for p in payload["DEEPER"]["inside"]["panels"]] == ["steps", "cards"]
+    assert payload["OPENED"] == ["Tip"]
+    saved = store.get("t1")["turns"][0]["view"]["panels"][1]["items"][0]["more"][0]
+    assert saved["say"] == "More on the tip."
+
+
 def test_asking_about_an_item_appends_to_its_thread(store) -> None:
     llm = StreamingLLM(
         reply("A vaccine trains memory cells.", STEPS),
