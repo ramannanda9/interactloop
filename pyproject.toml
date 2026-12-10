@@ -18,12 +18,12 @@ interactloop = "interactloop.app.cli:main"
 [project.optional-dependencies]
 # LLM clients (anthropic, openai, claude-code, openai-codex) via agent-harness.
 # [http]: reading links you paste, and the keyless search sources (GDELT, Wikipedia).
-agent = ["react-agent-harness[http]>=0.16.1"]
+agent = ["react-agent-harness[http]>=0.17.0"]
 # Search sources that are MCP servers (configured in ~/.interactloop/config.toml).
-search = ["react-agent-harness[http,mcp]>=0.16.1"]
+search = ["react-agent-harness[http,mcp]>=0.17.0"]
 # Memory across conversations, matched by meaning: a local embedding model (Qwen3-Embedding,
 # ~1.2 GB, downloaded on first start) through agent-harness's memory.embedders.
-memory = ["react-agent-harness[http,embed]>=0.16.1"]
+memory = ["react-agent-harness[http,embed]>=0.17.0"]
 # Local app: localhost server + web UI.
 app = ["fastapi>=0.110", "uvicorn>=0.30", "ag-ui-protocol>=1.0"]
 # The files agent's tests need agent-harness (it runs on the harness's agent loop).
@@ -34,7 +34,7 @@ dev = [
     "fastapi>=0.110",
     "uvicorn>=0.30",
     "ag-ui-protocol>=1.0",
-    "react-agent-harness[http]>=0.16.1",
+    "react-agent-harness[http]>=0.17.0",
 ]
 
 [tool.setuptools.packages.find]

@@ -37,7 +37,7 @@ log = logging.getLogger(__name__)
 PER_QUERY = 5  # results kept per query
 SOURCE_TIMEOUT = 6.0  # a slow source shouldn't hold up the answer; it becomes a note
 MAX_SNIPPET = 400
-MAX_PAGE_TEXT = 6000
+MAX_PAGE_TEXT = 32_000  # a page's text for the answer: all of most pages (~8K tokens)
 MAX_PAGES = 2  # links read per question
 MAX_LINKS = 30  # links listed per page read
 MAX_PAGE_BYTES = 512 * 1024
@@ -636,7 +636,10 @@ class SafeFetch:
         self._max_bytes = max_bytes
         self._timeout = timeout
 
-    async def execute(self, url: str, timeout_seconds: float | None = None) -> dict[str, Any]:
+    async def execute(
+        self, url: str, timeout_seconds: float | None = None, raw: bool = False
+    ) -> dict[str, Any]:
+        """`raw`: the body as bytes (an image), not decoded text."""
         import httpx
 
         try:
@@ -660,7 +663,9 @@ class SafeFetch:
                         return {
                             "status": resp.status_code,
                             "content_type": resp.headers.get("content-type", ""),
-                            "body": body.decode(resp.encoding or "utf-8", "replace"),
+                            "body": body
+                            if raw
+                            else body.decode(resp.encoding or "utf-8", "replace"),
                             "truncated": truncated,
                             "url": str(resp.url),
                         }
@@ -672,6 +677,45 @@ class SafeFetch:
 
 
 _TABLE_TYPES = ("text/csv", "application/csv", "text/tab-separated-values", "text/tsv")
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # the most a model takes in one image
+MAX_IMAGES = 8  # listed per page
+_IMAGE_MAGIC = {
+    b"\x89PNG\r\n\x1a\n": "image/png",
+    b"\xff\xd8\xff": "image/jpeg",
+    b"GIF87a": "image/gif",
+    b"GIF89a": "image/gif",
+}
+
+
+def image_type(body: bytes) -> str | None:
+    """What kind of image `body` is, from its first bytes (servers often say
+    application/octet-stream), or None if it isn't one a model can look at."""
+    for magic, kind in _IMAGE_MAGIC.items():
+        if body.startswith(magic):
+            return kind
+    if body[:4] == b"RIFF" and body[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+async def fetch_image(url: str, fetcher: Any = None) -> tuple[bytes, str]:
+    """(bytes, media type) of a public image, checked like a page (every redirect), at
+    most MAX_IMAGE_BYTES. Raises with a reason a person can read."""
+    fetcher = fetcher or SafeFetch(max_bytes=MAX_IMAGE_BYTES)
+    got = await fetcher.execute(url=url, raw=True)
+    if "error" in got:
+        raise RuntimeError(got["error"])
+    if got.get("status", 200) >= 400:
+        raise RuntimeError(f"HTTP {got['status']}")
+    if got.get("truncated"):
+        raise RuntimeError(f"the image is over {MAX_IMAGE_BYTES // (1024 * 1024)} MB")
+    body = got.get("body") or b""
+    if isinstance(body, str):
+        body = body.encode("latin-1", "replace")
+    kind = image_type(body)
+    if kind is None:
+        raise RuntimeError("not a PNG, JPEG, GIF or WebP image")
+    return body, kind
 
 
 async def read_page(url: str, fetcher: Any = None, focus: str = "") -> Result:
@@ -695,6 +739,7 @@ async def read_page(url: str, fetcher: Any = None, focus: str = "") -> Result:
     body = got.get("body", "")
     path = urlparse(final).path.lower()
     links: list[dict[str, str]] = []
+    images: list[dict[str, str]] = []
     if kind in _TABLE_TYPES or (
         not kind.startswith("text/html") and path.endswith((".csv", ".tsv"))
     ):
@@ -703,6 +748,7 @@ async def read_page(url: str, fetcher: Any = None, focus: str = "") -> Result:
     if "html" in kind or body.lstrip()[:15].lower().startswith(("<!doctype", "<html")):
         title, text = html_to_text(body)
         links = html_links(body, final)
+        images = html_images(body, final)
     elif kind.startswith("text/") or kind in ("application/json", "application/xml") or not kind:
         title, text = "", body
     else:
@@ -711,6 +757,8 @@ async def read_page(url: str, fetcher: Any = None, focus: str = "") -> Result:
     out: Result = {"url": final, "title": title or final, "snippet": excerpt(text, focus)}
     if links:
         out["links"] = links  # type: ignore[assignment]
+    if images:
+        out["images"] = images  # type: ignore[assignment]
     return out
 
 
@@ -904,6 +952,35 @@ class _Links(HTMLParser):
 _DECOR = re.compile(
     r"\b(avatar|logo|icon|badge|profile (picture|photo)|thumbnail)s?\b", re.IGNORECASE
 )
+
+
+def html_images(body: str, base: str) -> list[dict[str, str]]:
+    """The figures on a page, as [{"text": caption, "url"}]: images whose alt text says
+    something (see image_note), absolute http(s) links, each once, MAX_IMAGES at most."""
+    parser = _Images()
+    parser.feed(body)
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for src, alt in parser.found:
+        url = urldefrag(urljoin(base, src))[0]
+        note = image_note(alt)
+        if not note or urlparse(url).scheme not in ("http", "https") or url in seen:
+            continue
+        seen.add(url)
+        out.append({"text": note[len("[image: ") : -1], "url": url})
+    return out[:MAX_IMAGES]
+
+
+class _Images(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.found: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag: str, attrs: Any) -> None:
+        if tag == "img":
+            a = dict(attrs)
+            if a.get("src"):
+                self.found.append((a["src"], a.get("alt") or ""))
 
 
 def image_note(alt: str) -> str:

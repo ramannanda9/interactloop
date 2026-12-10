@@ -136,6 +136,9 @@ class SearchAgent:
             reads=0,
             question=_focus(payload),
         )
+        for s in got.sources:  # figures on pages given in the question can be looked at
+            for im in s.get("images") or []:
+                trail.images.setdefault(_norm(im["url"]), im["text"])
         brief = _brief(payload)
         if search and self.searcher is not None:
             brief["SOURCES"] = self.searcher.choices()
@@ -143,7 +146,9 @@ class SearchAgent:
             brief["EARLIER"] = earlier
         if got.sources:
             brief["READ"] = [
-                {"n": i, "title": s["title"], "url": s["url"]} for i, s in enumerate(got.sources, 1)
+                {"n": i, "title": s["title"], "url": s["url"]}
+                | ({"figures": s["images"]} if s.get("images") else {})
+                for i, s in enumerate(got.sources, 1)
             ]
         if files is not None:
             brief["FOLDER"] = {"name": files.name, "files": files.overview()}
@@ -170,7 +175,7 @@ class SearchAgent:
         if not result.get("ok"):
             got.notes.append(LOOKUP_FAILED)
         for s in got.sources:  # only for spotting a re-read
-            for key in ("path", "start", "end", "links"):
+            for key in ("path", "start", "end", "links", "images"):
                 s.pop(key, None)
 
     async def _open(self, url: str, got: Gathered, focus: str = "") -> dict[str, Any] | None:
@@ -216,7 +221,7 @@ def _brief(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 class _NoFetch:
-    async def execute(self, url: str, timeout_seconds: float = 0) -> Any:
+    async def execute(self, url: str, timeout_seconds: float = 0, **_: Any) -> Any:
         raise RuntimeError("reading pages is off in settings (search.fetch = false)")
 
 
