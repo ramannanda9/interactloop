@@ -47,8 +47,11 @@ Nothing leaves your machine for this unless one of these applies:
 - **Questions about data follow links.** "Chart payrolls from FRED", "fetch the data and
   plot it": the lookup agent searches, reads the best result and follows its links (a "View
   all" table, a CSV download) to the actual numbers, then the answer charts them. It opens
-  only links it was shown (in results, on pages it read, or in your question), never this
-  machine or your local network, at most 4 pages. A table keeps its header and newest rows.
+  only links it was shown (in results, on pages it read, in your question, or cited by an
+  earlier answer in the conversation), never this machine or your local network, at most 4
+  pages. A table keeps its header and newest rows; a long page keeps its start and the parts
+  about what's being looked for; a figure shows as its caption. It searches with the names
+  you used, even ones newer than the model.
 - **A browser, if you want one,** reads pages that JavaScript builds (dashboards, app-like
   sites), which a plain download sees almost empty. It's only used when a download comes back
   nearly empty, and only navigates and reads (no clicks, typing or downloads):

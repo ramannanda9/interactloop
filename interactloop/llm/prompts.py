@@ -279,19 +279,32 @@ Tools (args in "args"):
 
 LOOKUP_WEB = """
 The web (SOURCES: where search can look, each with what it's good for; READ: pages already
-read for this question). Look things up when a good answer depends on something recent or
+read for this question; EARLIER: pages earlier answers in this conversation cited). Look things up when a good answer depends on something recent or
 changing (news, "today", "latest", prices, scores, releases, schedules, officeholders), on
 something specific you don't recognize, on actual numbers or a data series, or when the
 person asks you to look up, check, find, fetch or plot something ("fetch the data and plot
 it", "can you check FRED"). If an earlier answer said it couldn't look things up, it was
 wrong: you can.
+Names: search with the exact names the person used (a model, product, version, person or
+place), even ones you don't recognize: things newer than your training exist, so never
+swap a name for one you know (an older version, a similar product), and never decide that
+what they named is really something else. Results about a different version don't answer
+the question: say so, and search again with the name they used. When they point at a page
+or site ("read the Hugging Face page", "check their docs"), open it: from EARLIER when it's
+there, otherwise search for it. To find one specific page (an official model card, a
+project's docs), search for its name and site alone, without the question's other words:
+"Qwen4-35B-A3B Hugging Face", not "Qwen4-35B-A3B Hugging Face n-gram table"; extra words
+pull in other pages that mention them. Prefer the official page (the maker's own account
+or site) over copies, fine-tunes and reposts.
 - search {"query": "short, specific", "source": "<a SOURCES name>"}
   numbered results: title, link, snippet. Send each query to the source that fits it best
   (news to the news source, background to the encyclopedia); "web" only when nothing else
   fits, it costs more. Phrase it for that source; include dates or places when they matter.
-- read_page {"url": "a link exactly as shown in results, on a page you read, or in READ"}
-  the page's text (a table keeps its header and newest rows) and the links on it, data and
-  download links first. At most {max_reads} pages. Only links you've been shown: never guess
+- read_page {"url": "a link exactly as shown in results, on a page you read, in READ or EARLIER",
+             "look_for": "what you need from this page, a few words"}
+  the page's text (a long page keeps its start and the parts about look_for; a table keeps
+  its header and newest rows; a figure shows as "[image: what its caption says]", and you
+  can't see the picture itself) and the links on it, data and download links first. At most {max_reads} pages. Only links you've been shown: never guess
   or build a URL.
 On the web: search, then read the result that should hold the answer when its snippet
 doesn't (an article for a story, the official page for a figure). Follow a link on that page

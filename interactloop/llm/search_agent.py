@@ -108,7 +108,7 @@ class SearchAgent:
         if web and self.config.fetch:
             for url in _to_read(payload):
                 yield "status", f"Reading {_host(url)}…"
-                page = await self._open(url, got)
+                page = await self._open(url, got, _focus(payload))
                 if page is not None:
                     got.sources.append({**page, "read": "yes"})
         if search or files is not None:
@@ -124,6 +124,8 @@ class SearchAgent:
     ) -> AsyncIterator[str]:
         """The agent: looks as it sees fit, filling `got`."""
         seen = {_norm(u) for u in _to_read(payload)}
+        earlier = [p for p in payload.get("PAGES_SEEN") or [] if isinstance(p, dict)]
+        seen |= {_norm(p["url"]) for p in earlier if p.get("url")}
         for s in got.sources:  # pages already read: their links may be followed
             seen.add(_norm(s["url"]))
             seen |= {_norm(lk["url"]) for lk in s.get("links") or []}
@@ -132,10 +134,13 @@ class SearchAgent:
             seen=seen,
             searches_left=self.config.max_searches,
             reads=0,
+            question=_focus(payload),
         )
         brief = _brief(payload)
         if search and self.searcher is not None:
             brief["SOURCES"] = self.searcher.choices()
+        if earlier and search:
+            brief["EARLIER"] = earlier
         if got.sources:
             brief["READ"] = [
                 {"n": i, "title": s["title"], "url": s["url"]} for i, s in enumerate(got.sources, 1)
@@ -168,11 +173,11 @@ class SearchAgent:
             for key in ("path", "start", "end", "links"):
                 s.pop(key, None)
 
-    async def _open(self, url: str, got: Gathered) -> dict[str, Any] | None:
+    async def _open(self, url: str, got: Gathered, focus: str = "") -> dict[str, Any] | None:
         """The page, its text also as "content" (given to the answer whole), or None with
         a note."""
         try:
-            page = await self.reader.read(url)
+            page = await self.reader.read(url, focus)
         except Exception as exc:  # noqa: BLE001 — a page we can't read is a note
             log.info("could not read %s: %r", url, exc)
             got.notes.append(f"couldn't read {_host(url)}")
@@ -186,6 +191,14 @@ def has_harness() -> bool:
         return importlib.util.find_spec("agents.base") is not None
     except ModuleNotFoundError:
         return False
+
+
+def _focus(payload: dict[str, Any]) -> str:
+    """What this look is after, in the person's words: the question, and when going deeper
+    the item and its question. A long page is cut around these words."""
+    deeper = payload.get("DEEPER") or {}
+    parts = [payload.get("QUESTION"), deeper.get("item"), deeper.get("question")]
+    return " ".join(str(p) for p in parts if p)[:400]
 
 
 def _brief(payload: dict[str, Any]) -> dict[str, Any]:

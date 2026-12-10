@@ -152,14 +152,14 @@ class BrowserReader:
             )
         self._conn = conn
 
-    async def read(self, url: str) -> Result:
+    async def read(self, url: str, focus: str = "") -> Result:
         """`{"url", "title", "snippet", "links"}` from the page as the browser shows it."""
         async with self._lock:  # one page at a time: it's one browser tab
             if self._conn is None:
                 await self._connect()
             nav = str(await self._tools[self.NAVIGATE].execute(url=url))
             snap = str(await self._tools[self.SNAPSHOT].execute())
-        return snapshot_page(snap, fallback_url=url, extra=nav)
+        return snapshot_page(snap, fallback_url=url, extra=nav, focus=focus)
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -171,8 +171,9 @@ class BrowserReader:
 _SNAP_LINE = re.compile(r'^(\s*)- (?:(\w[\w-]*)(?: "((?:[^"\\]|\\.)*)")?[^:]*:?\s*(.*))$')
 
 
-def snapshot_page(snapshot: str, fallback_url: str, extra: str = "") -> Result:
-    """A browser's accessibility snapshot (Playwright MCP's YAML) as page text and links."""
+def snapshot_page(snapshot: str, fallback_url: str, extra: str = "", focus: str = "") -> Result:
+    """A browser's accessibility snapshot (Playwright MCP's YAML) as page text and links.
+    A long page keeps the parts about `focus` (see excerpt)."""
     meta = snapshot + "\n" + extra
     url = (re.search(r"Page URL: (\S+)", meta) or [None, fallback_url])[1]
     title = (re.search(r"Page Title: (.+)", meta) or [None, ""])[1].strip()
@@ -192,7 +193,11 @@ def snapshot_page(snapshot: str, fallback_url: str, extra: str = "") -> Result:
         role, name, rest = m.group(2) or "", (m.group(3) or "").replace('\\"', '"'), m.group(4)
         if role == "link":
             pending = name
-        if role in ("img", "separator", "banner", "navigation", "contentinfo"):
+        if role == "img":
+            if note := image_note(name):
+                lines.append(note)
+            continue
+        if role in ("separator", "banner", "navigation", "contentinfo"):
             continue
         value = rest.strip().strip('"') if rest and not rest.startswith("[") else ""
         text = name or (
@@ -213,7 +218,7 @@ def snapshot_page(snapshot: str, fallback_url: str, extra: str = "") -> Result:
     return {
         "url": url,
         "title": title or url,
-        "snippet": head_and_tail("\n".join(lines)),
+        "snippet": excerpt("\n".join(lines), focus),
         "links": (data + rest_links)[:MAX_LINKS],  # type: ignore[dict-item]
     }
 
@@ -669,9 +674,10 @@ class SafeFetch:
 _TABLE_TYPES = ("text/csv", "application/csv", "text/tab-separated-values", "text/tsv")
 
 
-async def read_page(url: str, fetcher: Any = None) -> Result:
+async def read_page(url: str, fetcher: Any = None, focus: str = "") -> Result:
     """The page as text: `{"url", "title", "snippet", "links"?, "table"?}`. `snippet` is its
-    text, capped; for a table (CSV/TSV), its header and newest rows. `links`: what the page
+    text, capped: a long page keeps its start and the parts about `focus` (what's being
+    looked for; see excerpt); for a table (CSV/TSV), its header and newest rows. `links`: what the page
     links to, as [{"text", "url"}], download and data links first.
     Raises on links that aren't public http(s), network errors and non-text responses."""
     if fetcher is None:
@@ -702,10 +708,89 @@ async def read_page(url: str, fetcher: Any = None) -> Result:
     else:
         raise RuntimeError(f"not a text page ({kind})")
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    out: Result = {"url": final, "title": title or final, "snippet": head_and_tail(text)}
+    out: Result = {"url": final, "title": title or final, "snippet": excerpt(text, focus)}
     if links:
         out["links"] = links  # type: ignore[assignment]
     return out
+
+
+_STOP_WORDS = (  # left out when matching a page to what's looked for
+    "the and for with that this what how why who are was were from into about does did"
+    " its you your can could would should use used using get explain tell show page read"
+    " look find check figure out all any some more most also has have had not but which"
+    " where when there their them they then than been being just like over only other such"
+    " these those"
+)
+_STOP = frozenset(_STOP_WORDS.split())
+_BLOCK = 500  # characters a long page is scored in
+
+
+def _terms(focus: str) -> set[str]:
+    words = re.findall(r"[a-z0-9][a-z0-9_.+-]*[a-z0-9]", focus.lower())
+    parts = {p for w in words for p in re.split(r"[-_.]", w)} | set(words)
+    return {w for w in parts if len(w) >= 3 and w not in _STOP}
+
+
+def _blocks(text: str) -> list[str]:
+    """The page in pieces of about _BLOCK characters, broken at line ends (and at spaces
+    inside a very long line), so every piece can be scored on its own."""
+    lines: list[str] = []
+    for ln in text.split("\n"):
+        while len(ln) > _BLOCK * 3 // 2:
+            cut = ln.rfind(" ", 0, _BLOCK) + 1 or _BLOCK
+            lines.append(ln[:cut].rstrip())
+            ln = ln[cut:]
+        lines.append(ln)
+    blocks, cur = [], ""
+    for ln in lines:
+        if cur and len(cur) + len(ln) >= _BLOCK * 3 // 2:  # never much over a block
+            blocks.append(cur)
+            cur = ""
+        cur = f"{cur}\n{ln}" if cur else ln
+        if len(cur) >= _BLOCK:
+            blocks.append(cur)
+            cur = ""
+    if cur:
+        blocks.append(cur)
+    return blocks
+
+
+def excerpt(text: str, focus: str = "", limit: int = MAX_PAGE_TEXT) -> str:
+    """A long page cut to `limit`: its start (what the page is), then the parts that mention
+    what's being looked for, in page order. Without a focus, or when nothing matches, its
+    start and end (head_and_tail). A model card's architecture section sits in the middle,
+    where a fixed cut loses it."""
+    terms = _terms(focus)
+    if len(text) <= limit or not terms:
+        return head_and_tail(text, limit)
+    head = text[: limit // 5]
+    head = head.rsplit("\n", 1)[0] if "\n" in head else head.rsplit(" ", 1)[0]
+    blocks = _blocks(text[len(head) :].lstrip())
+
+    def score(b: str) -> int:
+        low = b.lower()
+        hits = [len(re.findall(rf"(?<![a-z0-9]){re.escape(t)}", low)) for t in terms]
+        return 3 * sum(1 for n in hits if n) + sum(min(n, 3) for n in hits)
+
+    scores = [score(b) for b in blocks]
+    room = limit - len(head) - 60  # the markers between parts
+    keep: set[int] = set()
+    for i in sorted(range(len(blocks)), key=lambda i: (-scores[i], i)):
+        if scores[i] == 0:
+            break
+        if len(blocks[i]) + 3 <= room:
+            keep.add(i)
+            room -= len(blocks[i]) + 3
+    if not keep:
+        return head_and_tail(text, limit)
+    out = [head]
+    for i in sorted(keep):
+        if i - 1 not in keep:
+            out.append("…")
+        out.append(blocks[i])
+    if max(keep) < len(blocks) - 1:
+        out.append("…(rest of the page not about this left out)")
+    return "\n".join(out)
 
 
 def head_and_tail(text: str, limit: int = MAX_PAGE_TEXT) -> str:
@@ -816,6 +901,21 @@ class _Links(HTMLParser):
             self._text.append(data)
 
 
+_DECOR = re.compile(
+    r"\b(avatar|logo|icon|badge|profile (picture|photo)|thumbnail)s?\b", re.IGNORECASE
+)
+
+
+def image_note(alt: str) -> str:
+    """An image as a line of page text, from its alt text: "[image: Qwen4 architecture …]".
+    Empty for alt text that says nothing (blank, one word, a file name or hash), so
+    icons and spacers don't clutter the page."""
+    alt = re.sub(r"\s+", " ", alt).strip().strip('"').strip()
+    if len(alt) < 12 or " " not in alt or _DECOR.search(alt):
+        return ""
+    return f"[image: {alt[:300]}]"
+
+
 class _Text(HTMLParser):
     SKIP = frozenset(
         {"script", "style", "noscript", "svg", "nav", "footer", "header", "form", "template"}
@@ -837,6 +937,9 @@ class _Text(HTMLParser):
             self._skip += 1
         elif tag == "title":
             self._in_title = True
+        elif tag == "img" and not self._skip:  # the text can't show a figure; say there is one
+            if note := image_note(dict(attrs).get("alt") or ""):
+                self.parts.append(f"\n{note}\n")
         elif tag in ("td", "th"):
             self.parts.append(" | ")  # a table row stays one line: "2026-11-01 | 159209"
         elif tag in self.BLOCK:
