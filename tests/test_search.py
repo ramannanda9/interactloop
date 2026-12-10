@@ -216,7 +216,7 @@ class FakeFetch:
     def __init__(self, pages: dict[str, dict]):
         self.pages, self.urls = pages, []
 
-    async def execute(self, url, timeout_seconds=None):
+    async def execute(self, url, timeout_seconds=None, raw=False):
         self.urls.append(url)
         return self.pages.get(url, {"error": "connection refused"})
 

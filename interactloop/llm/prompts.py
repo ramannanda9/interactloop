@@ -279,7 +279,8 @@ Tools (args in "args"):
 
 LOOKUP_WEB = """
 The web (SOURCES: where search can look, each with what it's good for; READ: pages already
-read for this question; EARLIER: pages earlier answers in this conversation cited). Look things up when a good answer depends on something recent or
+read for this question, with their figures; EARLIER: pages earlier answers in this
+conversation cited). Look things up when a good answer depends on something recent or
 changing (news, "today", "latest", prices, scores, releases, schedules, officeholders), on
 something specific you don't recognize, on actual numbers or a data series, or when the
 person asks you to look up, check, find, fetch or plot something ("fetch the data and plot
@@ -295,7 +296,10 @@ there, otherwise search for it. To find one specific page (an official model car
 project's docs), search for its name and site alone, without the question's other words:
 "Qwen4-35B-A3B Hugging Face", not "Qwen4-35B-A3B Hugging Face n-gram table"; extra words
 pull in other pages that mention them. Prefer the official page (the maker's own account
-or site) over copies, fine-tunes and reposts.
+or site) over copies, fine-tunes and reposts. If the page doesn't have what they said it
+has (an image, a section, a number), it is probably on a page next to it (the maker's blog
+post or announcement, a technical report, the docs): search for that before saying it
+isn't there.
 - search {"query": "short, specific", "source": "<a SOURCES name>"}
   numbered results: title, link, snippet. Send each query to the source that fits it best
   (news to the news source, background to the encyclopedia); "web" only when nothing else
@@ -303,9 +307,13 @@ or site) over copies, fine-tunes and reposts.
 - read_page {"url": "a link exactly as shown in results, on a page you read, in READ or EARLIER",
              "look_for": "what you need from this page, a few words"}
   the page's text (a long page keeps its start and the parts about look_for; a table keeps
-  its header and newest rows; a figure shows as "[image: what its caption says]", and you
-  can't see the picture itself) and the links on it, data and download links first. At most {max_reads} pages. Only links you've been shown: never guess
-  or build a URL.
+  its header and newest rows; a figure shows as "[image: what its caption says]"), the
+  links on it (data and download links first), and its figures with their links. At most
+  {max_reads} pages. Only links you've been shown: never guess or build a URL.
+- look_at_image {"url": "a figure's link from a page you read", "question": "what you need from it"}
+  shows you the image: what a diagram, chart or table in a picture says. Use it when the
+  answer is in a figure (an architecture diagram, a chart's numbers), when the person says
+  the page has an image, or when the text only refers to the figure. At most 2 per question.
 On the web: search, then read the result that should hold the answer when its snippet
 doesn't (an article for a story, the official page for a figure). Follow a link on that page
 when what's needed is one click away: for numbers prefer data, table, "view all", download

@@ -4,8 +4,10 @@ One agent-harness `BaseAgent` (the ReAct loop: think, act, observe). Its harness
 the ones that are on for this turn:
 
 - the web: `search` (the configured sources: MCP servers through the harness's MCP client,
-  or the built-in keyless ones; within the search budget, results cached) and `read_page`
-  (a page's text and its links; tables keep their header and newest rows);
+  or the built-in keyless ones; within the search budget, results cached), `read_page`
+  (a page's text, its links and its captioned figures; tables keep their header and newest
+  rows) and `look_at_image` (a figure from a page, shown to the model with a question: what
+  a diagram says that the page's text doesn't);
 - the folder: `grep`, `glob` and `read_file`, read-only, inside the folder, skipping private
   files (see interactloop.files). It never runs commands: when one would help it says so,
   and the answer can suggest it for the person to run with `! command`.
@@ -40,6 +42,8 @@ from interactloop.search import (
     BrowserReader,
     WebSearch,
     check_public,
+    excerpt,
+    fetch_image,
     read_page,
 )
 
@@ -50,8 +54,10 @@ MAX_STEPS = 10  # model calls
 WALL_TIME = 120.0  # the whole look
 # The web
 MAX_READS = 4  # pages opened
+MAX_LOOKS = 2  # images looked at
+LOOK_TOKENS = 900  # what the model may say about one image
 MAX_RESULTS_TOTAL = 16
-SHOWN_TEXT = 4500  # of a page, in what the agent sees (the answer gets the page as read)
+SHOWN_TEXT = 8000  # of a page, in what the agent sees (the answer gets the page as read)
 SHOWN_LINKS = 25
 THIN_PAGE = 400  # less text than this from a download: JavaScript builds the page
 # The folder
@@ -91,6 +97,11 @@ class PageReader:
         assert page is not None
         return page
 
+    async def image(self, url: str) -> tuple[bytes, str]:
+        """An image's bytes and type, checked like a page (a stand-in fetcher in tests)."""
+        await self._check(url)
+        return await fetch_image(url, self.fetcher)
+
 
 @dataclass
 class Trail:
@@ -103,6 +114,8 @@ class Trail:
     failed: set[str] = field(default_factory=set)
     searches_left: int = 2
     reads: int = 0
+    looks: int = 0
+    images: dict[str, str] = field(default_factory=dict)  # figures seen: url -> caption
     question: str = ""  # what a long page is cut around, unless read_page says what it's after
 
     def files_full(self) -> bool:
@@ -180,14 +193,17 @@ class ReadPageTool:
         if self.trail.reads >= MAX_READS:
             return "not opened: enough pages have been read; finish now"
         self.trail.reads += 1
+        focus = f"{str(look_for or '')[:200]} {self.trail.question}".strip()
         try:
-            focus = f"{str(look_for or '')[:200]} {self.trail.question}".strip()
             page = await self.reader.read(url, focus)
         except Exception as exc:  # noqa: BLE001 — a page it can't read is a note, not a failure
             self.trail.notes.append(f"couldn't read {urlparse(url).hostname or url}")
             return f"error: couldn't read it ({exc})"
         links = page.get("links") or []
+        images = page.get("images") or []
         self.trail.seen |= {_norm(lk["url"]) for lk in links}
+        for im in images:
+            self.trail.images.setdefault(_norm(im["url"]), im["text"])
         self.trail.seen.add(_norm(page["url"]))
         content = page["snippet"]
         entry = {
@@ -202,12 +218,79 @@ class ReadPageTool:
             n = len(self.trail.sources)
         else:
             self.trail.sources[n - 1] = {**self.trail.sources[n - 1], **entry}
-        shown = content if len(content) <= SHOWN_TEXT else content[:SHOWN_TEXT] + "\n…(cut)"
+        # The agent sees the parts about what it's after; the answer gets the whole page.
+        shown = excerpt(content, focus, SHOWN_TEXT)
         listed = "\n".join(f"- {lk['text']}  {lk['url']}" for lk in links[:SHOWN_LINKS])
+        figures = "\n".join(f"- {im['text']}  {im['url']}" for im in images)
         kind = " (a table: header and newest rows)" if page.get("table") else ""
-        return f"[{n}] {entry['title']}  {page['url']}{kind}\n{shown}" + (
-            f"\nLinks on this page:\n{listed}" if listed else ""
+        return (
+            f"[{n}] {entry['title']}  {page['url']}{kind}\n{shown}"
+            + (f"\nLinks on this page:\n{listed}" if listed else "")
+            + (
+                f"\nFigures on this page (look_at_image can see them):\n{figures}"
+                if figures
+                else ""
+            )
         )
+
+
+LOOK_SYSTEM = """You are shown one image from a web page, with what someone wants to know.
+Describe what the image shows that bears on it: labels, boxes and arrows, numbers, axes,
+the order things happen in. Say only what is in the image; if it doesn't show what's asked,
+say so. Plain text, no preamble, at most 200 words."""
+
+
+class LookImageTool:
+    """Shows a figure from a page to the model and returns what it sees: a diagram's boxes
+    and arrows, a chart's numbers. Only figures listed on pages it read; MAX_LOOKS a turn."""
+
+    name = "look_at_image"
+
+    def __init__(self, reader: PageReader, trail: Trail, llm: Any, meter: UsageMeter) -> None:
+        self.reader, self.trail, self.llm, self.meter = reader, trail, llm, meter
+
+    async def execute(self, url: str = "", question: str = "", **_: Any) -> str:
+        from harness.llm.content import image_part, text_part
+
+        url = _norm(url)
+        if url not in self.trail.images:
+            return "not looked at: only figures listed on pages you read can be looked at"
+        n = self.trail.number(url)
+        if n is not None:
+            return f"already looked at as [{n}]"
+        if self.trail.looks >= MAX_LOOKS:
+            return "not looked at: enough images for one answer; finish now"
+        self.trail.looks += 1
+        caption = self.trail.images[url]
+        ask = str(question or "").strip()[:300] or self.trail.question or "What does it show?"
+        try:
+            data, kind = await self.reader.image(url)
+            content = [
+                text_part(f"Caption: {caption}\nWanted: {ask}"),
+                image_part(data, kind),
+            ]
+            res = await self.llm.complete(
+                LOOK_SYSTEM,
+                [{"role": "user", "content": content}],
+                source=SOURCE,
+                max_tokens=LOOK_TOKENS,
+            )
+            self.meter.add(SOURCE, getattr(self.llm, "last_usage", None))
+        except Exception as exc:  # noqa: BLE001 — an image it can't see is a note
+            host = urlparse(url).hostname or url
+            self.trail.notes.append(f"couldn't look at an image on {host}")
+            return f"error: couldn't look at it ({exc})"
+        seen = (res.get("text") if isinstance(res, dict) else str(res) or "").strip()
+        self.trail.sources.append(
+            {
+                "url": url,
+                "title": f"Figure: {caption}"[:160],
+                "snippet": seen[:MAX_SNIPPET],
+                "content": f"(what the image shows, as described by the model)\n{seen}",
+                "read": "yes",
+            }
+        )
+        return f"[{len(self.trail.sources)}] Figure: {caption}\n{seen}"
 
 
 # ── the folder ────────────────────────────────────────────────────────────────
@@ -335,6 +418,7 @@ class LookupAgent:
         if self.searcher is not None and self.reader is not None:
             tools["search"] = SearchTool(self.searcher, trail)
             tools["read_page"] = ReadPageTool(self.reader, trail)
+            tools["look_at_image"] = LookImageTool(self.reader, trail, self._llm, self.meter)
         if self.files is not None:
             tools["grep"] = GrepTool(self.files)
             tools["glob"] = GlobTool(self.files)
@@ -353,7 +437,7 @@ class LookupAgent:
             memory_context_enabled=False,
             confidence_from_llm=False,
             working_memory_max_tokens=40_000,
-            max_observation_chars=MAX_EXCERPT_CHARS + 200,
+            max_observation_chars=max(MAX_EXCERPT_CHARS, SHOWN_TEXT) + 3000,  # + links, figures
         )
         memory = MemoryManager(
             semantic_store=InMemorySemanticStore(),
@@ -381,6 +465,9 @@ class LookupAgent:
         if tool == "read_page":
             host = (urlparse(str(args.get("url") or "")).hostname or "").removeprefix("www.")
             return f"Reading {host}…" if host else ""
+        if tool == "look_at_image":
+            host = (urlparse(str(args.get("url") or "")).hostname or "").removeprefix("www.")
+            return f"Looking at a figure from {host}…" if host else "Looking at a figure…"
         if tool == "grep":
             pattern = str(args.get("pattern") or "").strip()
             return f"Searching {folder} for “{pattern}”…" if pattern else ""
