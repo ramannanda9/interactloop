@@ -68,6 +68,7 @@ TUNING = {
 EMBEDDER = "Qwen/Qwen3-Embedding-0.6B"  # local, ~1.2 GB; ~40 ms a text on a laptop CPU
 UNTUNED = Tuning(auto_merge=0.95, ask_judge=0.50, related=0.50)  # any other model: careful
 MAX_FAMILIAR = 5
+MAX_FOUND = 8  # ideas a search returns
 MAX_CONCEPTS = 4  # per answer
 
 # What an event says. The first three: the answer explained it (because they asked, went
@@ -186,17 +187,40 @@ class Memory:
     async def familiar(self, text: str, thread_id: str) -> list[dict[str, Any]]:
         """Concepts met in *other* conversations that bear on `text`, closest first: what
         the answer may build on. Empty when nothing matches."""
-        known = self.known(exclude=thread_id)
+        hits = await self._related(text, self.known(exclude=thread_id))
+        return [
+            {**_brief(k), "link": {**k["places"][-1], "id": k["id"]}} for k in hits[:MAX_FAMILIAR]
+        ]
+
+    async def search(self, text: str) -> list[dict[str, Any]]:
+        """Where ideas matching `text` came up, for finding a conversation again: ideas
+        whose name contains it first, then ideas close in meaning. One hit per idea and
+        conversation, newest first within an idea."""
+        known = self.known()
+        q = normalize(text)
+        if not q:
+            return []
+        named = [k for k in known if q in normalize(k["name"])]
+        named.sort(key=lambda k: -k["last"])
+        seen = {k["id"] for k in named}
+        near = [k for k in await self._related(text, known) if k["id"] not in seen]
+        return [
+            {"id": k["id"], "concept": k["name"], **place}
+            for k in (named + near)[:MAX_FOUND]
+            for place in k["places"][::-1]
+        ]
+
+    async def _related(self, text: str, known: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Concepts bearing on `text`, closest first: by meaning with an embedder,
+        otherwise those named in it."""
         if not known or not text.strip():
             return []
         if self.embedder is not None and any(k["vector"] for k in known):
             query = await _embed_query(self.embedder, text)
             scored = [(cosine(query, k["vector"]), k) for k in known if k["vector"]]
-            hits = [k for s, k in sorted(scored, key=lambda p: -p[0]) if s >= self.tuning.related]
-        else:  # names only: a concept named in the question
-            words = f" {normalize(text)} "
-            hits = [k for k in known if f" {normalize(k['name'])} " in words]
-        return [{**_brief(k), "link": k["places"][-1]} for k in hits[:MAX_FAMILIAR]]
+            return [k for s, k in sorted(scored, key=lambda p: -p[0]) if s >= self.tuning.related]
+        words = f" {normalize(text)} "
+        return [k for k in known if f" {normalize(k['name'])} " in words]
 
     def known(self, exclude: str | None = None) -> list[dict[str, Any]]:
         """Per concept, from the events of threads that still exist (not deleted).
@@ -232,21 +256,6 @@ class Memory:
         for k in out.values():
             k["places"] = list(k["places"].values())
         return list(out.values())
-
-    def overview(self) -> list[dict[str, Any]]:
-        """Everything it remembers, most recent first: for the person to see and prune."""
-        return [
-            {
-                "id": k["id"],
-                "name": k["name"],
-                "summary": k["summary"],
-                "times": k["explained"] or 1,
-                "explored": k["interest"] > 0,
-                "last": k["last"],
-                "places": k["places"][::-1],
-            }
-            for k in sorted(self.known(), key=lambda k: -k["last"])
-        ]
 
     def forget(self, concept_id: str) -> bool:
         """Forget one idea everywhere: its events, its name and its aliases."""

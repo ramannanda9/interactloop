@@ -20,8 +20,21 @@ export function toMermaid(view: Diagram): string {
     view.nodes.forEach((n, i) => lines.push(`  state "${esc(n.label)}" as n${i}`));
     view.edges.forEach((e) => lines.push(`  ${ref(e.from)} --> ${ref(e.to)}${e.label ? ` : ${esc(e.label)}` : ""}`));
   } else {
+    // Groups are subgraphs g0, g1, …: their nodes are declared inside them, the rest outside.
+    const groups = view.groups ?? [];
+    groups.forEach((g, i) => id.set(g.id, `g${i}`));
+    const inGroup = new Set(groups.flatMap((g) => g.nodes));
+    const decl = (nid: string) => {
+      const i = view.nodes.findIndex((n) => n.id === nid);
+      return `n${i}["${esc(view.nodes[i].label)}"]`;
+    };
     lines.push(`flowchart ${view.direction ?? "TD"}`);
-    view.nodes.forEach((n, i) => lines.push(`  n${i}["${esc(n.label)}"]`));
+    view.nodes.forEach((n) => inGroup.has(n.id) || lines.push(`  ${decl(n.id)}`));
+    groups.forEach((g, i) => {
+      lines.push(`  subgraph g${i}["${esc(g.repeat ? `${g.label} ×${g.repeat}` : g.label)}"]`);
+      g.nodes.forEach((nid) => lines.push(`    ${decl(nid)}`));
+      lines.push("  end");
+    });
     view.edges.forEach((e) => lines.push(`  ${ref(e.from)} -->${e.label ? `|"${esc(e.label)}"|` : ""} ${ref(e.to)}`));
   }
   return lines.join("\n");
