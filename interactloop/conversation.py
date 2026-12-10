@@ -285,6 +285,8 @@ class Conversation:
             "CONVERSATION": _history(state),
             "OPENED": [_label_at(state, p) for p in state["opened"] if _label_at(state, p)],
         }
+        if pages := _pages_seen(state):
+            context["PAGES_SEEN"] = pages  # for the lookup only: links it may open again
         first = str(props.get("path") or "") if action == "deeper" else ""
         if code := _code_context(state, first):
             context["CODE"] = code
@@ -439,6 +441,31 @@ def _note_opened(state: dict, paths: Any) -> list[str]:
             new.append(p)
     del state["opened"][:-MAX_OPENED]
     return new
+
+
+MAX_PAGES_SEEN = 20
+
+
+def _pages_seen(node: Any, found: dict[str, str] | None = None) -> list[dict[str, str]]:
+    """Web pages that answers in this conversation cited, newest last: "read the Hugging
+    Face page" can then open the one an earlier answer used instead of searching again."""
+    top = found is None
+    found = {} if found is None else found
+    if isinstance(node, list):
+        for child in node:
+            _pages_seen(child, found)
+    elif isinstance(node, dict):
+        for src in node.get("sources") or []:
+            url = str(src.get("url") or "") if isinstance(src, dict) else ""
+            if url.startswith(("http://", "https://")):
+                found.pop(url, None)
+                found[url] = str(src.get("title") or url)[:120]
+        for key, child in node.items():
+            if key != "sources":
+                _pages_seen(child, found)
+    if not top:
+        return []
+    return [{"title": t, "url": u} for u, t in list(found.items())[-MAX_PAGES_SEEN:]]
 
 
 def _history(state: dict) -> list[dict[str, Any]]:

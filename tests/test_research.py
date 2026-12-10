@@ -13,6 +13,7 @@ from interactloop.search import (
     BlockedURL,
     WebSearch,
     check_public,
+    excerpt,
     head_and_tail,
     html_links,
     html_to_text,
@@ -80,6 +81,50 @@ def test_a_long_page_keeps_its_start_and_end() -> None:
     out = head_and_tail(text, 600)
     assert out.startswith("Title\nrow 0") and out.endswith("row 2999")
     assert "…(middle of the page not shown)…" in out and len(out) <= 600
+
+
+def _model_card() -> str:
+    filler = "\n".join(
+        f"Benchmark {i}: the model scores well on task {i} in our evals." for i in range(120)
+    )
+    usage = "\n".join(
+        f"pip install step {i} then run the server with flag {i}." for i in range(120)
+    )
+    arch = (
+        "Model architecture\n"
+        "Hidden size 2048, 40 layers. Each decoder block is 3 Gated DeltaNet layers then one"
+        " sparse attention layer, every layer followed by a mixture-of-experts feed-forward.\n"
+        "The n-gram table is added to the hidden state at layer 2."
+    )
+    return f"Qwen4-35B-A3B\nA mixture-of-experts model.\n{filler}\n{arch}\n{usage}"
+
+
+def test_a_long_page_keeps_the_part_about_what_is_looked_for() -> None:
+    text = _model_card()
+    out = excerpt(text, "qwen4 architecture: hidden size, layers, n-gram table", 1500)
+    assert out.startswith("Qwen4-35B-A3B\nA mixture-of-experts model.")
+    assert "Hidden size 2048, 40 layers" in out and "added to the hidden state at layer 2" in out
+    assert "\n…\n" in out and len(out) <= 1500
+    # the fixed cut loses it: that section sits in the middle of the card
+    assert "Hidden size 2048" not in head_and_tail(text, 1500)
+
+
+def test_without_a_focus_or_a_match_a_long_page_keeps_its_start_and_end() -> None:
+    text = _model_card()
+    assert excerpt(text, "", 1500) == head_and_tail(text, 1500)
+    assert excerpt(text, "the and what how", 1500) == head_and_tail(text, 1500)
+    assert excerpt(text, "zebra migration", 1500) == head_and_tail(text, 1500)
+    assert excerpt("short page", "architecture") == "short page"
+
+
+def test_a_page_without_line_breaks_is_still_cut_around_the_focus() -> None:
+    text = (
+        " ".join(["filler words about nothing much"] * 300)
+        + " the indexer scores keys "
+        + " ".join(["more filler text here"] * 300)
+    )
+    out = excerpt(text, "indexer", 1200)
+    assert "the indexer scores keys" in out and len(out) <= 1200
 
 
 def test_table_rows_read_as_one_line_and_pre_keeps_its_breaks() -> None:
@@ -247,7 +292,7 @@ class FakeBrowser:
     def __init__(self) -> None:
         self.urls: list[str] = []
 
-    async def read(self, url):
+    async def read(self, url, focus=""):
         self.urls.append(url)
         return snapshot_page(SNAPSHOT, url)
 
@@ -275,3 +320,84 @@ def test_a_page_built_by_javascript_is_read_in_the_browser(store) -> None:  # no
     assert fetch.urls == ["https://n1.example"] and browser.urls == ["https://n1.example"]
     assert "Nov 2026: 159,209" in agent.seen(2)
     assert "Export CSV  https://app.example/export.csv" in agent.seen(2)
+
+
+def test_read_page_cuts_a_long_page_around_what_the_agent_and_the_question_ask_for() -> None:
+    from interactloop.llm.lookup_agent import ReadPageTool, Trail
+    from interactloop.llm.search_agent import _focus
+
+    class Reader:
+        focus = None
+
+        async def read(self, url, focus=""):
+            Reader.focus = focus
+            return {"url": url, "title": "Qwen4", "snippet": "text"}
+
+    q = _focus({"QUESTION": "go read the page", "DEEPER": {"item": "Layer input", "question": "q"}})
+    assert q == "go read the page Layer input q"
+    trail = Trail(sources=[], seen={"https://hf.example/qwen4"}, question=q)
+    tool = ReadPageTool(Reader(), trail)
+    asyncio.run(tool.execute(url="https://hf.example/qwen4", look_for="architecture diagram"))
+    assert Reader.focus == "architecture diagram go read the page Layer input q"
+
+
+def test_pages_cited_anywhere_in_the_conversation_can_be_opened_again() -> None:
+    from interactloop.conversation import _pages_seen
+
+    card = {"n": 1, "url": "https://hf.example/Qwen/Qwen4", "title": "Qwen4 card"}
+    gguf = {"n": 1, "url": "https://hf.example/gguf", "title": "GGUF"}
+    state = {
+        "turns": [
+            {"ask": "explain qwen4", "sources": [card]},
+            {
+                "ask": "draw it",
+                "view": {"items": [{"label": "x", "more": [{"sources": [gguf, card]}]}]},
+            },
+            {"ask": "!ls", "sources": [{"n": 1, "url": "", "title": "$ ls"}]},
+        ]
+    }
+    # newest last, each once, only web links
+    assert _pages_seen(state) == [
+        {"title": "GGUF", "url": "https://hf.example/gguf"},
+        {"title": "Qwen4 card", "url": "https://hf.example/Qwen/Qwen4"},
+    ]
+    assert _pages_seen({"turns": []}) == []
+
+
+@needs_harness
+def test_a_page_an_earlier_answer_used_can_be_opened_again_without_searching(store) -> None:  # noqa: F811
+    agent = ReactLLM(
+        act("search", query="payrolls data", source="news"),
+        act("read_page", url="https://n1.example"),
+        finish("Found the series page [1]."),
+        # next turn: "go read that page again" opens it straight from EARLIER
+        act("read_page", url="https://n1.example", look_for="latest value"),
+        finish("Latest is 159,209 [1]."),
+    )
+    answer = StreamingLLM(reply("Here [1].", {}), reply("159,209 [1].", {}))
+    fetch = _pages()
+    convo = Conversation(store, _research(agent, answer, fetch))
+    collect(convo, run_input(message="Find the payrolls series"))
+    collect(convo, run_input(message="go read that FRED page again, what's the latest?"))
+    assert fetch.urls == ["https://n1.example", "https://n1.example"]
+    brief = json.loads(agent.calls[3][-1]["content"])
+    assert brief["EARLIER"] == [{"title": "Payrolls (PAYEMS)", "url": "https://n1.example"}]
+    given = json.loads(answer.calls[1]["messages"][0]["content"])
+    assert "PAGES_SEEN" not in given and "EARLIER" not in given
+
+
+def test_a_figure_shows_as_its_caption_and_icons_are_left_out() -> None:
+    page = (
+        "<html><body><p>Architecture</p>"
+        '<img src="/a.png" alt="Qwen4-35B-A3B architecture showing sparse attention and experts">'
+        '<img src="/logo.png" alt="logo"><img src="/x.jpg" alt="df6207c0a57faf07">'
+        '<img src="/y.png"><img src="/m.png" alt="Pedro Cuenca&#39;s avatar"></body></html>'
+    )
+    _, text = html_to_text(page)
+    assert text == (
+        "Architecture\n[image: Qwen4-35B-A3B architecture showing sparse attention and experts]"
+    )
+    snap = '```yaml\n- img "Diagram of the decoder block and its experts"\n- img "icon"\n```'
+    assert snapshot_page(snap, "https://x.example")["snippet"] == (
+        "[image: Diagram of the decoder block and its experts]"
+    )

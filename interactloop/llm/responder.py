@@ -166,6 +166,7 @@ class HarnessResponder:
         numbered = got.sources
         searches = list(got.searches)
         payload = {**payload, **got.payload()}
+        payload.pop("PAGES_SEEN", None)  # the lookup's: the answer has its own SOURCES
         system = RESPOND_SYSTEM + (SEARCH_RULES if builtin else "")
         if web and not builtin and not command and (self.fetch or self.searcher is not None):
             system += LOOKUP_RULES

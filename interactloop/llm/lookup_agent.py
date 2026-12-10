@@ -73,10 +73,11 @@ class PageReader:
     ) -> None:
         self.fetcher, self.browser, self._check = fetcher, browser, check
 
-    async def read(self, url: str) -> dict[str, Any]:
+    async def read(self, url: str, focus: str = "") -> dict[str, Any]:
+        """`focus`: what's being looked for, so a long page keeps the parts about it."""
         await self._check(url)
         try:
-            page: dict[str, Any] | None = await read_page(url, self.fetcher)
+            page: dict[str, Any] | None = await read_page(url, self.fetcher, focus)
         except Exception as exc:
             if self.browser is None:
                 raise
@@ -84,7 +85,7 @@ class PageReader:
             page = None
         thin = page is None or (not page.get("table") and len(page["snippet"]) < THIN_PAGE)
         if thin and self.browser is not None:
-            shown = await self.browser.read(url)
+            shown = await self.browser.read(url, focus=focus)
             if page is None or len(shown["snippet"]) > len(page["snippet"]):
                 page = {**shown, "browser": "yes"}
         assert page is not None
@@ -102,6 +103,7 @@ class Trail:
     failed: set[str] = field(default_factory=set)
     searches_left: int = 2
     reads: int = 0
+    question: str = ""  # what a long page is cut around, unless read_page says what it's after
 
     def files_full(self) -> bool:
         excerpts = [s for s in self.sources if "path" in s]
@@ -163,7 +165,7 @@ class ReadPageTool:
     def __init__(self, reader: PageReader, trail: Trail) -> None:
         self.reader, self.trail = reader, trail
 
-    async def execute(self, url: str = "", **_: Any) -> str:
+    async def execute(self, url: str = "", look_for: str = "", **_: Any) -> str:
         url = _norm(url)
         if not url:
             return "error: give a url"
@@ -179,7 +181,8 @@ class ReadPageTool:
             return "not opened: enough pages have been read; finish now"
         self.trail.reads += 1
         try:
-            page = await self.reader.read(url)
+            focus = f"{str(look_for or '')[:200]} {self.trail.question}".strip()
+            page = await self.reader.read(url, focus)
         except Exception as exc:  # noqa: BLE001 — a page it can't read is a note, not a failure
             self.trail.notes.append(f"couldn't read {urlparse(url).hostname or url}")
             return f"error: couldn't read it ({exc})"
