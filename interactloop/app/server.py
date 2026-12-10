@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import html
+import logging
 import time
 from importlib import resources
 from urllib.parse import urlparse
@@ -20,6 +21,8 @@ from pydantic import BaseModel
 
 from interactloop.conversation import Conversation
 from interactloop.files import FileError
+
+log = logging.getLogger(__name__)
 
 LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -125,14 +128,16 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
             raise HTTPException(404, "too late to restore")
         return {"ok": True}
 
-    @app.get("/api/memory")
-    async def memory() -> list[dict]:
-        """What it remembers across conversations: each idea, and where it came up."""
-        if convo.memory is None:
+    @app.get("/api/memory/search")
+    async def search_memory(q: str = "") -> list[dict]:
+        """Where ideas matching `q` came up, by name or meaning: to find a conversation."""
+        if convo.memory is None or not q.strip():
             return []
-        convo.store.list(clock())  # purge threads past their undo window first
-        convo.memory.purge()
-        return convo.memory.overview()
+        try:
+            return await convo.memory.search(q[:200])
+        except Exception as exc:  # noqa: BLE001 — the embedder failing leaves title search
+            log.warning("memory search failed: %r", exc)
+            return []
 
     @app.delete("/api/memory/{concept_id}")
     async def forget(concept_id: str) -> dict:

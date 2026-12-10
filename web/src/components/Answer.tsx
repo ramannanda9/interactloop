@@ -169,21 +169,36 @@ function BuildsOn({ places }: { places: NonNullable<AnswerT["builds_on"]> }) {
   return (
     <div className="builds-on">
       <span className="builds-head">Builds on</span>
-      {places.map((p) => (
-        <button
-          key={`${p.thread}${p.path}${p.concept}`}
-          className="chipbtn idea"
-          disabled={loop.busy}
-          title={`Open “${p.title}” where ${p.concept} came up`}
-          onClick={() => loop.goTo(p)}
-        >
-          {p.concept}
-          <span className="where">
-            {" · "}
-            {p.title} · {day(p.last)}
+      {places.map((p) => {
+        const gone = !!p.id && loop.forgotten.has(p.id);
+        return (
+          <span key={`${p.thread}${p.path}${p.concept}`} className={`idea-chip${gone ? " gone" : ""}`}>
+            <button
+              className="idea-open"
+              disabled={loop.busy}
+              title={`Open “${p.title}” where ${p.concept} came up${gone ? " (forgotten: later answers won't build on it)" : ""}`}
+              onClick={() => loop.goTo(p)}
+            >
+              {p.concept}
+              <span className="where">
+                {" · "}
+                {p.title} · {day(p.last)}
+              </span>
+            </button>
+            {p.id && !gone && (
+              <button
+                className="idea-forget"
+                aria-label={`Forget “${p.concept}”`}
+                title="Forget: later answers won't build on it"
+                disabled={loop.busy}
+                onClick={() => loop.forget(p.id!)}
+              >
+                ×
+              </button>
+            )}
           </span>
-        </button>
-      ))}
+        );
+      })}
     </div>
   );
 }

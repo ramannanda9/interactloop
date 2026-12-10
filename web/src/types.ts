@@ -77,9 +77,18 @@ export interface Diagram {
   direction?: "TD" | "LR";
   nodes: DiagramNode[];
   edges: DiagramEdge[];
+  /** Flow only: boxes around nodes; edges may start or end at a group's id. */
+  groups?: DiagramGroup[];
+  /** Flow and state: the order the diagram plays in, a node or group id per step. */
+  walk?: WalkStep[];
 }
+export interface WalkStep { at: string; note: string }
+/** A stage, a layer, or a block that runs `repeat` times (drawn once). */
+export interface DiagramGroup { id: string; label: string; nodes: string[]; repeat?: number }
+/** Two or three views shown together, each with its own title. Never nested. */
+export interface Panels { type: "panels"; title?: string; panels: View[] }
 
-export type View = Steps | Cards | Timeline | Tree | Compare | Chart | Scatter | Share | WhatIf | Diagram;
+export type View = Steps | Cards | Timeline | Tree | Compare | Chart | Scatter | Share | WhatIf | Diagram | Panels;
 
 /**
  * A turn, or an answer stored under an item. `pending` while it streams. The view is
@@ -105,7 +114,7 @@ export interface Answer {
   sources?: Source[];
   followups?: string[];
   /** Ideas from earlier conversations this answer built on, linked to where they came up. */
-  builds_on?: (Place & { concept: string })[];
+  builds_on?: (Place & { concept: string; id?: string })[];
   pending?: boolean;
 }
 
@@ -119,19 +128,8 @@ export interface Place {
   last: number;
 }
 
-/** One idea remembered across conversations, from /api/memory. */
-export interface Idea {
-  id: string;
-  name: string;
-  summary: string;
-  /** How many times an answer explained it. */
-  times: number;
-  /** Opened it, went deeper, or asked about it. */
-  explored: boolean;
-  last: number;
-  /** Newest first, one per conversation. */
-  places: Place[];
-}
+/** Where an idea matching a search came up, from /api/memory/search. */
+export type Found = Place & { id: string; concept: string };
 
 export interface ThreadState {
   turns: (Answer & { ask: string })[];

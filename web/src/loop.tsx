@@ -5,7 +5,7 @@
 import { HttpAgent } from "@ag-ui/client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { explored, itemsToOpen } from "./lib/paths";
-import { emptyState, type Idea, type Place, type ThreadState, type Usage, type WebInfo } from "./types";
+import { emptyState, type Place, type ThreadState, type Usage, type WebInfo } from "./types";
 
 export interface ThreadInfo {
   id: string;
@@ -55,9 +55,10 @@ export interface Loop {
 
   /** Whether ideas are remembered across conversations (the server's memory is on). */
   memory: boolean;
-  /** What it remembers, most recent first. */
-  ideas: Idea[];
+  /** Stop building on an idea in later answers. */
   forget(id: string): void;
+  /** Ideas forgotten while this page was open. */
+  forgotten: Set<string>;
   /** Open a conversation at the answer or item where an idea came up. */
   goTo(place: Place): void;
 
@@ -122,7 +123,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [threads, setThreads] = useState<ThreadInfo[]>([]);
   const [deleted, setDeleted] = useState<(ThreadInfo & { wasOpen: boolean }) | null>(null);
-  const [ideas, setIdeas] = useState<Idea[]>([]);
+  const [forgotten, setForgotten] = useState<Set<string>>(new Set());
   const focus = useRef<Place | null>(null); // where to scroll once its thread has loaded
   const openedSinceRun = useRef(new Set<string>());
   const runs = useRef(0); // a thread load that lands after a run started must not undo it
@@ -134,24 +135,15 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
       .then(setThreads)
       .catch(() => {});
   }, []);
-  const refreshIdeas = useCallback(() => {
-    if (!info.memory) return;
-    fetch("/api/memory")
-      .then((r) => r.json())
-      .then(setIdeas)
-      .catch(() => {});
-  }, [info.memory]);
-  // A finished run can add a thread or change its title and order, adds to usage, and may
-  // have taught (or a delete forgotten) an idea.
+  // A finished run can add a thread or change its title and order, and adds to usage.
   useEffect(() => {
     if (busy) return;
     refreshThreads();
-    refreshIdeas();
     fetch("/api/usage")
       .then((r) => r.json())
       .then((u) => setUsage("calls" in u ? u : null))
       .catch(() => {});
-  }, [busy, threadId, refreshThreads, refreshIdeas, deleted]);
+  }, [busy, threadId, refreshThreads]);
 
   const agent = useMemo(() => new HttpAgent({ url: "/api/agent", threadId }), [threadId]);
 
@@ -315,12 +307,17 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
     },
 
     memory: !!info.memory,
-    ideas,
+    forgotten,
     forget: (id) => {
-      setIdeas((xs) => xs.filter((x) => x.id !== id));
+      setForgotten((f) => new Set(f).add(id));
       fetch(`/api/memory/${encodeURIComponent(id)}`, { method: "DELETE" })
-        .catch((e) => setError(String(e)))
-        .finally(refreshIdeas);
+        .then((r) => {
+          if (!r.ok && r.status !== 404) throw new Error(`forget failed: ${r.status}`); // 404: already gone
+        })
+        .catch((e) => {
+          setForgotten((f) => new Set([...f].filter((x) => x !== id)));
+          setError(String(e));
+        });
     },
     goTo: (place) => {
       if (busy) return;

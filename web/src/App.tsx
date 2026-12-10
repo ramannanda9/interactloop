@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Answer, day } from "./components/Answer";
+import { Answer } from "./components/Answer";
 import { turnOf } from "./lib/paths";
+import { matchThreads } from "./lib/search";
 import { useLoop } from "./loop";
-import type { ThreadState } from "./types";
+import type { Found, ThreadState } from "./types";
 
 const EXAMPLES = [
   "How do vaccines train the immune system?",
@@ -97,15 +98,31 @@ function Header({ side, onSide }: { side: boolean; onSide: () => void }) {
 function Sidebar({ onPick }: { onPick: () => void }) {
   const loop = useLoop();
   const [editing, setEditing] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const found = useFound(query, loop.memory);
+  const searching = !!query.trim();
+  const rows = matchThreads(loop.threads, query, found);
   return (
     <nav className="sidebar" aria-label="Conversations">
       <button className="newbtn" disabled={loop.busy} onClick={() => (loop.newThread(), onPick())}>
         + New conversation
       </button>
+      {loop.threads.length > 1 && (
+        <input
+          className="search"
+          type="search"
+          placeholder={loop.memory ? "Search titles and ideas…" : "Search titles…"}
+          aria-label="Search conversations"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+        />
+      )}
       <ul>
         {!loop.threads.length && <li className="none">No conversations yet.</li>}
-        {loop.threads.map((t) => (
-          <li key={t.id} className={t.id === loop.threadId ? "on" : ""}>
+        {searching && !rows.length && <li className="none">Nothing matches.</li>}
+        {rows.map(({ thread: t, via }) => (
+          <li key={t.id} className={`${t.id === loop.threadId ? "on" : ""}${via.length ? " has-via" : ""}`}>
             {editing === t.id ? (
               <RenameBox
                 title={t.title}
@@ -126,6 +143,21 @@ function Sidebar({ onPick }: { onPick: () => void }) {
                 >
                   {t.title}
                 </button>
+                {!!via.length && (
+                  <span className="via">
+                    {via.map((f) => (
+                      <button
+                        key={f.id}
+                        className="via-idea"
+                        disabled={loop.busy}
+                        title={`Open where ${f.concept} came up`}
+                        onClick={() => (loop.goTo(f), onPick())}
+                      >
+                        {f.concept}
+                      </button>
+                    ))}
+                  </span>
+                )}
                 <button className="act" aria-label={`Rename “${t.title}”`} title="Rename" onClick={() => setEditing(t.id)}>
                   ✎
                 </button>
@@ -143,68 +175,32 @@ function Sidebar({ onPick }: { onPick: () => void }) {
           </li>
         ))}
       </ul>
-      {loop.memory && <Remembers onPick={onPick} />}
     </nav>
   );
 }
 
-/** What it remembers across conversations: each idea, where it came up, and a way to forget
- * it. Ideas are only ever shown as having come up, never as known. */
-function Remembers({ onPick }: { onPick: () => void }) {
-  const loop = useLoop();
-  const [open, setOpen] = useState(false);
-  return (
-    <section className="remembers">
-      <button className="remembers-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className="chev" aria-hidden="true">
-          ›
-        </span>
-        What it remembers{loop.ideas.length ? ` (${loop.ideas.length})` : ""}
-      </button>
-      {open && (
-        <ul>
-          {!loop.ideas.length && (
-            <li className="none">Ideas your answers explain show up here, to build on in other conversations.</li>
-          )}
-          {loop.ideas.map((idea) => (
-            <li key={idea.id} className="idea-row">
-              <div className="idea-main">
-                <span className="idea-name" title={idea.summary}>
-                  {idea.name}
-                </span>
-                <span className="idea-meta">
-                  {idea.times > 1 ? `${idea.times}× · ` : ""}
-                  {day(idea.last)}
-                  {idea.explored ? " · explored" : ""}
-                </span>
-                {idea.places.map((p) => (
-                  <button
-                    key={p.thread}
-                    className="idea-place"
-                    disabled={loop.busy}
-                    title={`Open “${p.title}” where it came up`}
-                    onClick={() => (loop.goTo(p), onPick())}
-                  >
-                    {p.title}
-                  </button>
-                ))}
-              </div>
-              <button
-                className="act"
-                aria-label={`Forget “${idea.name}”`}
-                title="Forget: later conversations won't build on it"
-                disabled={loop.busy}
-                onClick={() => loop.forget(idea.id)}
-              >
-                ×
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
-  );
+/** Where ideas matching the search came up: asked a moment after typing stops. Titles are
+ * matched here as you type; this adds conversations found by what they explained. */
+function useFound(query: string, memory: boolean): Found[] {
+  const [found, setFound] = useState<Found[]>([]);
+  useEffect(() => {
+    const q = query.trim();
+    if (!memory || q.length < 2) {
+      setFound([]);
+      return;
+    }
+    const ctl = new AbortController();
+    const t = setTimeout(() => {
+      fetch(`/api/memory/search?q=${encodeURIComponent(q)}`, { signal: ctl.signal })
+        .then((r) => r.json())
+        .then(setFound)
+        .catch(() => {});
+    }, 250);
+    return () => (clearTimeout(t), ctl.abort());
+  }, [query, memory]);
+  return found;
 }
+
 
 function RenameBox({ title, onDone }: { title: string; onDone: (title: string | null) => void }) {
   const [text, setText] = useState(title);

@@ -83,6 +83,9 @@
   .item .detail { margin: 0 0 8px; }
   .more { margin-top: 10px; padding-left: 12px; border-left: 2px solid var(--accent-bg); display: flex; flex-direction: column; gap: 10px; }
   .more .view { padding: 10px; }
+  /* Panels: two or three views in one answer, each in its own box with its own title */
+  .panels { display: flex; flex-direction: column; gap: 12px; }
+  .panels-title { font-size: 13px; font-weight: 600; margin: 0; }
   .more .ask { font-size: 14px; padding: 5px 11px; }
   .itemask { display: flex; gap: 6px; margin-top: 10px; }
   .itemask input { flex: 1; min-width: 0; font: inherit; font-size: 14px; color: var(--ink); background: var(--bg);
@@ -267,31 +270,30 @@
   }
   @media (hover: none) { .sidebar .act { opacity: 1; } }
 
-  /* What it remembers: at the bottom of the sidebar, folded until opened */
-  .sidebar > ul { flex: 1; }
-  .remembers { flex: none; border-top: 1px solid var(--line); display: flex; flex-direction: column;
-    max-height: 45%; min-height: 0; }
-  .remembers-head { display: flex; align-items: center; gap: 6px; padding: 10px 14px; font-size: 13px;
-    color: var(--muted); text-align: left; }
-  .remembers-head:hover { color: var(--ink); }
-  .remembers-head .chev { display: inline-block; transition: transform .15s; }
-  .remembers-head[aria-expanded="true"] .chev { transform: rotate(90deg); }
-  .remembers ul { padding-bottom: 10px; }
-  .sidebar .idea-row { align-items: flex-start; padding: 6px 4px 6px 10px; background: none; }
-  .sidebar .idea-row:hover { background: var(--soft); }
-  .idea-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-  .idea-name { font-size: 14px; }
-  .idea-meta { font-size: 12px; color: var(--muted); }
-  .idea-place { text-align: left; font-size: 12px; color: var(--accent); white-space: nowrap; overflow: hidden;
-    text-overflow: ellipsis; padding: 0; }
-  .idea-place:hover:not(:disabled) { text-decoration: underline; }
-  .sidebar .idea-row:hover .act, .sidebar .idea-row .act:focus-visible { opacity: 1; }
+  /* Search: titles, and the ideas a conversation explained */
+  .sidebar .search { margin: 0 10px 8px; padding: 7px 10px; font: inherit; font-size: 14px; color: var(--ink);
+    background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  .sidebar .search:focus { outline: none; border-color: var(--accent); }
+  .sidebar li.has-via { flex-wrap: wrap; }
+  .sidebar .via { order: 1; flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 0 10px 8px; margin-top: -4px; }
+  .sidebar .via-idea { font-size: 12px; color: var(--accent); padding: 0; }
+  .sidebar .via-idea:hover:not(:disabled) { text-decoration: underline; }
 
   /* An answer's "Builds on": ideas from earlier conversations, each a link to where it came up */
   .builds-on { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 13px; }
   .builds-head { color: var(--muted); margin-right: 2px; }
-  .chipbtn.idea { font-size: 13px; padding: 4px 10px; }
-  .chipbtn.idea .where { color: var(--muted); }
+  .idea-chip { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 999px;
+    background: var(--surface); font-size: 13px; }
+  .idea-chip:hover { border-color: var(--accent); }
+  .idea-open { padding: 4px 4px 4px 10px; text-align: left; }
+  .idea-chip .idea-open:last-child { padding-right: 10px; }
+  .idea-open:hover:not(:disabled) { color: var(--accent); }
+  .idea-open .where { color: var(--muted); }
+  .idea-forget { width: 22px; height: 22px; margin-right: 3px; border-radius: 999px; color: var(--muted); opacity: 0; }
+  .idea-chip:hover .idea-forget, .idea-forget:focus-visible { opacity: 1; }
+  .idea-forget:hover:not(:disabled) { background: var(--soft); color: var(--ink); }
+  @media (hover: none) { .idea-forget { opacity: 1; } }
+  .idea-chip.gone .idea-open { text-decoration: line-through; color: var(--muted); }
   /* Where a link landed: a brief highlight */
   .flash { animation: flash 1.6s ease-out; border-radius: 8px; }
   @keyframes flash { from { background: var(--accent-bg); box-shadow: 0 0 0 6px var(--accent-bg); }
@@ -328,6 +330,25 @@
     stroke-width: 2.5px !important; fill: var(--accent-bg) !important; }
   .diagram .drawing .messageText:hover, .diagram .drawing .messageText.picked { fill: var(--accent) !important;
     font-weight: 700; }
+  /* A played diagram: the lit shape, the dot running along the arrow, and the controls */
+  .diagram .drawing g.node.lit :is(rect, polygon, circle, path) { stroke: var(--accent) !important;
+    stroke-width: 3px !important; fill: var(--accent-bg) !important; transition: fill .2s, stroke-width .2s; }
+  .diagram .drawing g.cluster.lit > rect { stroke: var(--accent) !important; stroke-width: 2.5px !important; }
+  .diagram .drawing .walk-dot { fill: var(--accent); stroke: var(--surface); stroke-width: 2px; pointer-events: none; }
+  .walk { position: sticky; bottom: 0; z-index: 1; margin: 0 0 12px; padding: 8px 0 4px; background: var(--surface); }
+  .diagram .drawing :is(g.node, g.cluster) { scroll-margin: 72px 0 150px; }
+  .walk-controls { display: flex; align-items: center; gap: 6px; }
+  .walk-controls button { font: inherit; font-size: 14px; min-width: 32px; height: 32px; padding: 0 10px;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); cursor: pointer; }
+  .walk-controls button:disabled { opacity: .4; cursor: default; }
+  .walk-controls .walk-play { display: inline-flex; align-items: center; gap: 6px; font-weight: 600;
+    color: #fff; background: var(--accent); border-color: var(--accent); }
+  .walk-controls input[type="range"] { flex: 1; min-width: 60px; accent-color: var(--accent); }
+  .walk-count { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .walk-note { min-height: 2.8em; margin: 8px 0 0; padding: 8px 12px; border-left: 3px solid var(--accent);
+    background: var(--soft); border-radius: 0 8px 8px 0; }
+  .walk-pass { display: inline-block; margin-right: 8px; font-size: 12px; font-weight: 700; color: var(--accent);
+    font-variant-numeric: tabular-nums; }
   .muted { color: var(--muted); }
 
   /* Math (native MathML from KaTeX) */

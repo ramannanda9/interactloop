@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Item } from "../components/Item";
 import { nodeIndex, toMermaid } from "../lib/mermaid";
 import { useLoop } from "../loop";
+import { Walk } from "./Walk";
 import type { Diagram as DiagramT, Item as ItemT } from "../types";
 
 type Mermaid = typeof import("mermaid").default;
@@ -13,7 +14,8 @@ const DARK = "(prefers-color-scheme: dark)";
 /**
  * A diagram drawn by Mermaid (loaded on first use) from validated nodes and edges. Its parts
  * are the same tappable items as everywhere else, listed under the drawing: nodes for flow and
- * state diagrams, messages for sequence diagrams. Tapping a shape opens its item.
+ * state diagrams, messages for sequence diagrams. Tapping a shape opens its item. A diagram
+ * with a walk can be played: see Walk.
  */
 export function Diagram({ view, path }: { view: DiagramT; path: string }) {
   const loop = useLoop();
@@ -45,6 +47,7 @@ export function Diagram({ view, path }: { view: DiagramT; path: string }) {
           startOnLoad: false,
           securityLevel: "strict",
           layout: "dagre", // ELK is not bundled (vite.config.ts)
+          flowchart: { subGraphTitleMargin: { top: 6, bottom: 10 } }, // a group's title clears its nodes
           theme: "base",
           darkMode: dark,
           fontFamily: getComputedStyle(document.body).fontFamily,
@@ -64,6 +67,8 @@ export function Diagram({ view, path }: { view: DiagramT; path: string }) {
             sequenceNumberColor: v("--surface"),
             edgeLabelBackground: v("--surface"),
             labelBackgroundColor: v("--surface"),
+            clusterBkg: v("--bg"),
+            clusterBorder: v("--muted"),
           },
         });
         const { svg } = await mermaid.render(`${domId}-${dark ? "d" : "l"}`, source);
@@ -117,6 +122,7 @@ export function Diagram({ view, path }: { view: DiagramT; path: string }) {
       ) : (
         <div className="drawing loading" />
       )}
+      {view.walk && view.kind !== "sequence" && <Walk view={view} root={box} ready={!!svg && !failed} />}
       <ol className="steps">
         {parts.map((p, i) => (
           <li key={i}>
