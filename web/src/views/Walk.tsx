@@ -95,8 +95,9 @@ export function Walk({ view, root, ready }: { view: Diagram; root: RefObject<HTM
     const id = drawnId(view, cur.at);
     const el = id ? drawn(box, id) : null;
     el?.classList.add("lit");
-    // A tall diagram: keep the lit shape on screen (the controls stick to the bottom).
-    el?.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
+    // A tall diagram: keep the lit shape on screen (the controls stick to the bottom). Only on a
+    // step: the effect also re-runs whenever the conversation updates, and you may be reading below.
+    if (from !== at) el?.scrollIntoView({ block: "nearest", behavior: reduced() ? "auto" : "smooth" });
     if (from !== at - 1 || from < 0 || reduced()) return;
     const last = frames[from];
     if (last.at === cur.at) return;

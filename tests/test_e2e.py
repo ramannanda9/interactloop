@@ -72,6 +72,13 @@ FLOW = {
     ],
     "edges": [{"from": "start", "to": "end", "label": "look up"}],
 }
+PIPELINE = {
+    **FLOW,
+    "walk": [
+        {"at": "start", "note": "A request arrives."},
+        {"at": "end", "note": "The cache answers."},
+    ],
+}
 
 
 def _n(label, children=None):
@@ -170,6 +177,8 @@ class FakeLLM:
         elif "handshake" in q:
             say = "Three messages: scores scale as \\(\\sqrt{d_k}\\), so divide.\n\n\\[ x^2 \\]"
             view, follow = HANDSHAKE, []
+        elif "pipeline" in q:
+            say, view, follow = "It runs in two steps.", PIPELINE, []
         elif "cache" in q:
             say, view, follow = "Requests hit the cache first.", FLOW, []
         elif "temperature" in q:
@@ -451,6 +460,28 @@ def test_diagrams_are_tappable_and_math_renders(page) -> None:
     assert node.get_attribute("class") == "item open"
     assert node.locator(".detail .math math").count() == 1
     assert page.locator(".diagram .muted").count() == 0  # no drawing fell back to the list
+
+
+def test_a_stepped_walk_never_pulls_the_page_back_to_it(page) -> None:
+    page.click(".sidebar .newbtn")
+    ask(page, "How does the pipeline run?")
+    page.wait_for_selector(".diagram .drawing svg")
+    page.click(".walk [aria-label='Next step']")
+    page.wait_for_selector(".diagram .lit")
+    for _ in range(3):  # enough below the diagram that it's off screen
+        ask(page, "How does a cache work?")
+    bottom = page.evaluate("""() => {
+        const m = document.querySelector('main');
+        m.scrollTop = m.scrollHeight;
+        window.lowest = m.scrollTop;
+        m.addEventListener('scroll', () => { window.lowest = Math.min(window.lowest, m.scrollTop); });
+        return m.scrollTop;
+    }""")
+    assert bottom > 0
+    ask(page, "How does a cache work?")  # every update re-renders the diagram above
+    page.wait_for_timeout(800)  # a smooth scroll back up would have started by now
+    assert page.evaluate("window.lowest") >= bottom - 2  # never moved up
+    assert 0 <= page.locator(".turn-wrap").last.locator(".say").bounding_box()["y"] < 1000
 
 
 def test_web_search_status_and_sources(page) -> None:
