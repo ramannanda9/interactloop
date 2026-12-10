@@ -70,3 +70,61 @@
   that provides it (a grep is enough) and cite where. "It probably does X" is not a reason.
 - **Rule:** When reusing someone's saved permissions (harness allow rules), check how they
   match before trusting them: first-word matching let `git log; rm -rf ~` through.
+
+## Agent decisions go through harness tools, not hand-rolled JSON calls (Dec 2026)
+- **What happened:** "Should we search?" was a separate planner call that replied in JSON;
+  when the JSON broke, the code treated it as "don't search", so the answer claimed no web
+  access. I patched the planner's prompt twice before the user pointed out that tools
+  belong in agent-harness.
+- **Rule:** When a model has to decide whether and how to use a capability, give it the
+  capability as a harness tool inside the agent loop. Don't put a separate classifier call
+  in front of it.
+- **Rule:** A failed decision step must surface ("the lookup failed"), never default
+  silently to doing nothing.
+- **Rule:** When a replay fails, check the raw model reply (`RAW: None`) before tuning
+  prompts.
+
+## Moving code means reviewing it, not carrying it over (Dec 2026)
+- Mistake: moved agent-harness's embedders into their own module and kept `MockEmbedder` /
+  `DIM_MOCK` as public library code. The user asked why a mock lives in source. Worse, the
+  LanceDB store silently defaulted to it, so a store without an embedder "worked" and
+  returned random matches.
+- Rule: when moving or re-exporting code, check each piece still belongs. Test doubles go in
+  tests; a library default must never be a fake that fails silently: require the argument.
+
+## Measure on the task the feature does, not a nearby one (Dec 2026)
+- Mistake: recommended MiniLM after testing "same concept vs related" pairs, where models
+  barely differ. The feature's main lookup is question → concepts seen before, where Qwen3
+  found 11/11 against MiniLM's 9/11 and scored the leaps ("rule of 72" → compound interest)
+  0.64 vs 0.13. Recommendation reversed after measuring the real lookup.
+- Rule: before picking a model or threshold, test it on the exact call the product makes
+  (same inputs, same direction, same prompt), and set cutoffs per model from that data.
+
+## Every screen needs a job someone comes to do (Dec 2026)
+- Mistake: built "What it remembers" as a flat list of every idea, newest first. It answered
+  "what's in memory?", which nobody asks, and grew by 1-4 rows per answer with no way to find
+  anything. The user found it weird. Replaced with forget on the "Builds on" chip (control
+  where memory is used) and sidebar search by idea (finding a conversation again).
+- Rule: before adding a view, name the task a person comes to it for, and check it still
+  works at 100x the data. Show data where it's acted on, not in a separate inventory.
+
+## Only run the formatter the project configures (Dec 2026)
+- Mistake: twice ran a formatter the repo doesn't pin (a newer ruff in agent-harness,
+  `npx prettier` in web/), which rewrote whole files; caught by the diff size, reverted.
+- Rule: use the project's own lint/format commands (CI, package.json, pre-commit). Check
+  `git diff --stat` after any formatter; a diff far bigger than the edit means revert.
+
+## The user's running server serves the web page from my working tree
+`interactloop serve` reads `interactloop/app/static/` from the repo folder on every load. Checking out a
+branch cut before a merged PR swapped in an older bundle, and the user's page went blank on a
+conversation that used a newer view (panels).
+- Branch from the current main after a PR merges; when stacking on an open PR, merge main into it first.
+- Before leaving a branch checked out, ask: does its static bundle render everything already saved?
+
+## An effect that scrolls must scroll only on the change it's for
+- The walk's "keep the lit shape on screen" effect also re-ran on every conversation update
+  (each server snapshot is a new `view` object), so after one step every later answer yanked
+  the page back up to the diagram.
+- Rule: any `scrollIntoView` in an effect is guarded by "did the thing I scroll for actually
+  change" (compare to a ref), never by the effect's deps alone. Test it in e2e: scroll to the
+  bottom, cause updates, assert scrollTop never went down.
