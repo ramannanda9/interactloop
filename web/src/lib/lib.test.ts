@@ -3,6 +3,7 @@ import { changedLines } from "./diff";
 import { niceTicks, tickFormat, withUnit } from "./format";
 import { parseFormula } from "./formula";
 import { explored, get, itemsToOpen, turnOf } from "./paths";
+import { matchThreads } from "./search";
 
 describe("formula", () => {
   // Expected values computed with interactloop.views.evaluate (Python precedence).
@@ -83,6 +84,51 @@ describe("itemsToOpen", () => {
     expect(itemsToOpen("/turns/1/view/items/0/more/1/view/rows/3")).toEqual([
       "/turns/1/view/items/0",
       "/turns/1/view/items/0/more/1/view/rows/3",
+    ]);
+  });
+});
+
+describe("matchThreads", () => {
+  const t = (id: string, title: string) => ({ id, title, updated: 0 });
+  const threads = [
+    t("a", "Mortgage math"),
+    t("b", "Saving for a house"),
+    t("c", "Vaccines"),
+  ];
+  const f = (id: string, concept: string, thread: string) => ({
+    id,
+    concept,
+    thread,
+    title: "",
+    path: "/turns/0",
+    last: 0,
+  });
+
+  it("lists every conversation when not searching", () => {
+    expect(matchThreads(threads, "  ", []).map((m) => m.thread.id)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+  });
+
+  it("puts title matches first, then conversations found through an idea", () => {
+    const found = [
+      f("i1", "compound interest", "b"),
+      f("i1", "compound interest", "a"),
+      f("i2", "amortization", "a"),
+    ];
+    const got = matchThreads(threads, "mortgage", found);
+    expect(got.map((m) => [m.thread.id, m.via.map((v) => v.concept)])).toEqual([
+      ["a", ["compound interest", "amortization"]],
+      ["b", ["compound interest"]],
+    ]);
+  });
+
+  it("drops ideas from conversations that aren't listed, and repeats of one idea", () => {
+    const found = [f("i1", "x", "gone"), f("i2", "y", "c"), f("i2", "y", "c")];
+    expect(matchThreads(threads, "zzz", found)).toEqual([
+      { thread: threads[2], via: [found[1]] },
     ]);
   });
 });

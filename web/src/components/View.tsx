@@ -9,6 +9,16 @@ import { WhatIf } from "../views/WhatIf";
 import { Diagram } from "../views/Diagram";
 
 export function View({ view, path }: { view: ViewT; path: string }) {
+  if (view.type === "panels") {
+    return (
+      <div className="panels" data-path={path}>
+        {view.title && <p className="panels-title">{view.title}</p>}
+        {view.panels.map((p, i) => (
+          <View key={i} view={p} path={`${path}/panels/${i}`} />
+        ))}
+      </div>
+    );
+  }
   return (
     <div className="view" data-path={path}>
       {view.title && <p className="view-title">{view.title}</p>}
@@ -37,7 +47,9 @@ function Body({ view, path }: { view: ViewT; path: string }) {
       return <WhatIf view={view} path={path} />;
     case "diagram":
       return <Diagram view={view} path={path} />;
-    default:
+    case "cards":
       return <Cards view={view} path={path} />;
+    default:
+      return null; // panels are laid out by View itself
   }
 }

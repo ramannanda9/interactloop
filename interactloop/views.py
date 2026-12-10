@@ -20,7 +20,7 @@ from typing import Any
 
 VIEW_TYPES = (
     "steps", "timeline", "compare", "tree", "chart", "scatter", "share", "whatif", "diagram",
-    "cards",
+    "cards", "panels",
 )  # fmt: skip
 DIAGRAM_KINDS = ("flow", "sequence", "state")
 
@@ -42,6 +42,11 @@ MAX_SHARE_BARS = 2  # one whole, or two to compare (2000 vs 2025)
 MAX_PARTS = 6  # more than this fold into "Other"
 MAX_NODES = 12
 MAX_EDGES = 16
+MAX_GROUPS = 4  # boxes around nodes in a flow diagram ("block x10")
+MAX_REPEAT = 10_000
+MIN_WALK, MAX_WALK = 2, 24  # steps a played diagram goes through ("a token's trip")
+MAX_NOTE = 140
+MIN_PANELS, MAX_PANELS = 2, 3  # views shown together in one answer
 STATE_ENDS = "[*]"  # a state diagram's start/end marker, allowed as an edge's from/to
 
 
@@ -104,9 +109,11 @@ def _concepts(raw: Any) -> list[dict[str, str]]:
     return out[:MAX_CONCEPTS]
 
 
-def validate_view(view: Any) -> dict[str, Any]:
+def validate_view(view: Any, *, nested: bool = False) -> dict[str, Any]:
     if not isinstance(view, dict):
         raise ViewError('"view" must be an object with a "type"')
+    if nested and str(view.get("type", "")).strip().lower() == "panels":
+        raise ViewError("a panel can't hold panels: put every view in the one panels list")
     kind = str(view.get("type", "")).strip().lower()
     if kind not in _VALIDATORS:
         raise ViewError(f"view.type must be one of {', '.join(VIEW_TYPES)}; got {kind!r}")
@@ -408,6 +415,8 @@ def _diagram(view: dict) -> dict:
         return {"id": nid}
 
     nodes = _items(view, "nodes", extra=node_id, limit=MAX_NODES)
+    groups = _groups(view, ids) if kind == "flow" else []
+    ids |= {g["id"] for g in groups}  # an edge may enter or leave a whole group
     raw = view.get("edges") or []
     if not isinstance(raw, list) or len(raw) > MAX_EDGES:
         raise ViewError(f"view.edges must be a list of at most {MAX_EDGES}")
@@ -434,7 +443,84 @@ def _diagram(view: dict) -> dict:
     out: dict[str, Any] = {"kind": kind, "nodes": nodes, "edges": edges}
     if kind == "flow":
         out["direction"] = "LR" if str(view.get("direction", "")).upper() == "LR" else "TD"
+        if groups:
+            out["groups"] = groups
+    if kind != "sequence" and view.get("walk"):  # a sequence diagram already plays in order
+        out["walk"] = _walk(view["walk"], ids)
     return out
+
+
+def _walk(raw: Any, ids: set[str]) -> list[dict]:
+    """The order a flow or state diagram is played in: each step lights a node or group and
+    says what happens there. Steps inside a repeated group play that block's passes."""
+    if not isinstance(raw, list) or not MIN_WALK <= len(raw) <= MAX_WALK:
+        raise ViewError(f"view.walk must list {MIN_WALK}-{MAX_WALK} steps")
+    steps = []
+    for i, st in enumerate(raw):
+        where = f"walk[{i}]"
+        if not isinstance(st, dict):
+            raise ViewError(f"{where} must be an object")
+        at = str(st.get("at", "")).strip()
+        if at not in ids:
+            raise ViewError(f"{where}.at {at!r} is not a node or group id")
+        steps.append({"at": at, "note": _text(st.get("note"), f"{where}.note", MAX_NOTE)})
+    return steps
+
+
+def _groups(view: dict, node_ids: set[str]) -> list[dict]:
+    """Boxes around nodes in a flow diagram: a stage, a layer, a block repeated N times.
+    One level, and a node is in at most one box."""
+    raw = view.get("groups") or []
+    if not isinstance(raw, list) or len(raw) > MAX_GROUPS:
+        raise ViewError(f"view.groups must be a list of at most {MAX_GROUPS}")
+    out: list[dict] = []
+    placed: set[str] = set()
+    for i, g in enumerate(raw):
+        where = f"groups[{i}]"
+        if not isinstance(g, dict):
+            raise ViewError(f"{where} must be an object")
+        gid = str(g.get("id", "")).strip()
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,29}", gid):
+            raise ViewError(f"{where}.id must be a short identifier (letters, digits, _)")
+        if gid in node_ids or gid in {o["id"] for o in out}:
+            raise ViewError(f"{where}.id {gid!r} is already used by a node or group")
+        members = g.get("nodes")
+        if not isinstance(members, list) or not members:
+            raise ViewError(f"{where}.nodes must list the ids of the nodes inside it")
+        members = [str(m).strip() for m in members]
+        for m in members:
+            if m not in node_ids:
+                raise ViewError(f"{where}.nodes: {m!r} is not a node id")
+            if m in placed:
+                raise ViewError(f"{where}.nodes: {m!r} is already in another group")
+            placed.add(m)
+        group: dict[str, Any] = {
+            "id": gid,
+            "label": _text(g.get("label"), f"{where}.label", 40),
+            "nodes": members,
+        }
+        if g.get("repeat") is not None:
+            n = _num(g["repeat"], f"{where}.repeat")
+            if not (isinstance(n, int) and 2 <= n <= MAX_REPEAT):
+                raise ViewError(f"{where}.repeat must be a whole number from 2 (omit it for 1)")
+            group["repeat"] = n
+        out.append(group)
+    return out
+
+
+def _panels(view: dict) -> dict:
+    """Two or three views shown together, for an answer with more than one shape: an
+    architecture's layout (diagram), its numbers (compare) and its trade-off (whatif)."""
+    raw = view.get("panels")
+    if not isinstance(raw, list) or not MIN_PANELS <= len(raw) <= MAX_PANELS:
+        raise ViewError(f"view.panels must list {MIN_PANELS}-{MAX_PANELS} views")
+    panels = []
+    for i, p in enumerate(raw):
+        try:
+            panels.append(validate_view(p, nested=True))
+        except ViewError as exc:
+            raise ViewError(f"panels[{i}]: {exc}") from None
+    return {"panels": panels}
 
 
 _VALIDATORS = {
@@ -448,6 +534,7 @@ _VALIDATORS = {
     "whatif": _whatif,
     "diagram": _diagram,
     "cards": _cards,
+    "panels": _panels,
 }
 
 

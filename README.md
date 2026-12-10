@@ -3,8 +3,11 @@
 Talk to an LLM without getting a wall of text back. When an answer has a shape, it comes as
 **a short line plus something you can explore**: steps to tap through, a comparison table,
 a chart, a timeline, a tree of parts (drawn as a map when it's broad), a scatter of how two
-numbers relate, a bar of how a whole splits into parts, a diagram (flowchart, sequence of
-messages, state machine), or sliders to play "what if". Formulas render as math. When talking is enough
+numbers relate, a bar of how a whole splits into parts, a diagram (flowchart with boxed
+stages like "block ×10", sequence of messages, state machine; press play to watch a
+flow run step by step), or sliders to play "what if".
+A breakdown of something big (an architecture, a company) gets two or three of these
+together: its layout, its numbers, its trade-offs. Formulas render as math. When talking is enough
 (a correction, a quick fact), it's just a few sentences, and fixed code comes back with the
 changed lines marked against what it fixes. Tap any piece to open it, then ask about it in
 your own words (or just "go deeper"): the answer grows right there, under that piece. Select
@@ -142,8 +145,10 @@ pip install -e ".[memory]"     # match ideas by meaning (else: by exact name onl
   is smaller (90 MB) but misses leaps like "rule of 72" → compound interest.
 - **You can see it.** An answer that builds on earlier ideas says so under it: *Builds on:
   compound interest · Mortgage math · 3 Dec*, and each opens that conversation at the spot
-  where it came up. **What it remembers**, at the bottom of the sidebar, lists every idea with
-  where it came up, and × forgets one.
+  where it came up. × on one forgets the idea, so later answers won't build on it.
+- **Search finds conversations by what they explained.** The search box in the sidebar
+  matches titles as you type, and ideas by name or meaning: "how money doubles" finds the
+  conversation that explained the rule of 72, with a link to the spot.
 - **Deleting a conversation forgets what it taught**, at once (and undo brings it back).
 - **All of it stays in the same SQLite file.** `--no-memory` turns it off.
 
@@ -192,8 +197,9 @@ get a command run, and nothing runs that you didn't type or send.
 
 | Piece | What it does |
 |---|---|
-| `views.py` | The fixed view catalog — `steps`, `timeline`, `compare`, `tree`, `chart`, `scatter`, `share`, `whatif`, `diagram`, `cards` — and strict validation. The model fills a view; it never invents layout. What-if formulas are a whitelisted arithmetic expression, checked over every slider's full range. |
+| `views.py` | The fixed view catalog — `steps`, `timeline`, `compare`, `tree`, `chart`, `scatter`, `share`, `whatif`, `diagram`, `cards`, and `panels` (2-3 of them together) — and strict validation. The model fills a view; it never invents layout. What-if formulas are a whitelisted arithmetic expression, checked over every slider's full range. |
 | `web/src/lib/mermaid.ts` | Diagram JSON → Mermaid source. The model never writes Mermaid; ids and escaping are ours, so diagrams can't fail to parse. Mermaid and KaTeX load only when an answer needs them. |
+| `web/src/lib/walk.ts`, `views/Walk.tsx` | A diagram's `walk` played as an animation: each step lights a node or group, a dot runs along the arrow, the note says what happens; a repeated block plays its passes (all up to 3, else the first two and the last). |
 | `llm/responder.py` | One call per turn. The model writes the line, a marker, then the view JSON; the line streams token by token, the view is validated, and a bad view gets one repair call (the line on screen is kept). |
 | `conversation.py` | The loop, spoken as [AG-UI](https://docs.ag-ui.com) events. Thread state is `{"turns": [...], "opened": [...]}`; a run streams `TEXT_MESSAGE_*` for the line and `STATE_DELTA` (JSON Patch) for the view. A question about an item appends to that item's own list (`/turns/0/view/items/2/more/0`), so each item is a small nested thread. Recent turns (as outlines) and the items you opened go into each prompt. |
 | `app/server.py` | `POST /api/agent` takes an AG-UI `RunAgentInput` and streams SSE. Any AG-UI client can drive it. `/api/threads` lists, reads, renames (`PATCH`) and deletes conversations; a delete can be undone (`POST …/restore`) for 60 s, then it's purged from the database. |
