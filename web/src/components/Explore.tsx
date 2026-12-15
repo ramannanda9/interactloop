@@ -377,7 +377,6 @@ const KIND: Record<string, string> = {
   explain: "explained a passage",
   deeper: "went deeper",
   opened: "opened",
-  mentioned: "mentioned",
 };
 
 function IdeaTrail({ id, onGo }: { id: string; onGo: () => void }) {

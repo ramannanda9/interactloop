@@ -149,7 +149,7 @@ export type TopicStep = Omit<TrailStep, "at" | "last"> & {
   /** Unix seconds; null for answers made before answers kept their time. */
   at: number | null;
   last: number | null;
-  /** Which of the matching ideas came up here ("mentioned" places have none). */
+  /** Which of the matching ideas were explored here. */
   ideas: { id: string; concept: string; summary?: string }[];
   /** The sentence about the topic here (or the summary of the idea explained). */
   excerpt: string;

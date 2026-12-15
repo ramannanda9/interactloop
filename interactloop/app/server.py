@@ -156,8 +156,8 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
 
     @app.get("/api/memory/topic")
     async def topic(q: str = "") -> dict:
-        """Every place `q` came up, oldest first: where an idea matching it was explained
-        or opened, and every answer that mentions it, each with the sentence about it."""
+        """Where `q` was explored: each place an idea matching it was explained, opened or
+        gone deeper into, with the sentence there about it and where that sentence is."""
         if convo.memory is None or not q.strip():
             return {"query": q, "ideas": [], "steps": []}
         try:
@@ -171,7 +171,6 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
             convo.memory.steps([k["id"] for k in ideas]),
             q,
             [k["name"] for k in ideas],
-            clock(),
             convo.memory.first_seen(),
         )
         return {

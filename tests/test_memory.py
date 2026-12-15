@@ -453,6 +453,7 @@ def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
             },
         ],
         "d": [turn("d0", "Budget", "Pay it first.\n\nCard interest is high.")],  # 2nd paragraph
+        "e": [turn("e0", "Taxes", "Interest is taxed.")],  # says it, but explains no idea of it
     }
     simple = {"name": "simple interest", "summary": "interest on the principal only"}
     ideas = {  # what each conversation's answers explained, as they happened
@@ -461,8 +462,12 @@ def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
             ("/turns/0", "asked", [simple, {"name": "APR"}]),
             ("/turns/1", "asked", [simple]),  # its text doesn't say it: the summary does
         ],
-        "c": [("/turns/0", "asked", [{"name": "antigen"}])],
-        "d": [],
+        "c": [
+            ("/turns/0", "asked", [{"name": "antigen"}]),
+            ("/turns/1", "asked", [{"name": "compound interest"}]),
+        ],
+        "d": [("/turns/0", "asked", [{"name": "compound interest"}])],
+        "e": [("/turns/0", "asked", [{"name": "income tax"}])],
     }
     for tid, turns in threads.items():  # one after another, on one clock
         store.put(tid, {"turns": turns, "opened": []}, now=float(next(ticks)))
@@ -480,13 +485,18 @@ def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
         for s in got["steps"]
     ]
     assert steps == [  # by conversation, then place; each led by what it said about it
-        ("a", "/turns/0", ["asked", "deeper"], ["compound interest", "simple interest"],
-         "Compound interest grows savings."),
+        (
+            "a",
+            "/turns/0",
+            ["asked", "deeper"],
+            ["compound interest", "simple interest"],
+            "Compound interest grows savings.",
+        ),
         ("b", "/turns/0", ["asked"], ["simple interest"], "APR and simple interest differ."),
         ("b", "/turns/1", ["asked"], ["simple interest"], "interest on the principal only"),
-        ("c", "/turns/1", ["mentioned"], [], "Unlike interest, it fades."),  # no idea: the text
-        ("d", "/turns/0", ["mentioned"], [], "Card interest is high."),
-    ]  # fmt: skip
+        ("c", "/turns/1", ["asked"], ["compound interest"], "Unlike interest, it fades."),
+        ("d", "/turns/0", ["asked"], ["compound interest"], "Card interest is high."),
+    ]  # fmt: skip — and not "e": mentioning a word isn't exploring it
     assert [s["focus"] for s in got["steps"]] == [  # straight to what says it
         "/turns/0",
         "/turns/0",
@@ -494,11 +504,9 @@ def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
         "/turns/1/view/items/1",
         "/turns/0#p1",
     ]
-    mentioned = got["steps"][3]
-    assert mentioned["at"] is None and mentioned["asked"] == "Last?"  # an answer with no time
+    assert got["steps"][3]["asked"] == "Last?"
     assert client.get("/api/memory/topic", params={"q": " "}).json()["steps"] == []
     assert client.get("/api/memory/topic", params={"q": "zebra"}).json()["steps"] == []
-    # Ideas match by name as you type (as the sidebar's search does), but text only by
-    # whole words: "rest" finds the interest ideas, and no answer that merely says "interest".
+    # Ideas match by name as you type, as the sidebar's search does.
     rest = client.get("/api/memory/topic", params={"q": "rest"}).json()["steps"]
-    assert rest and all(s["kinds"] != ["mentioned"] for s in rest)
+    assert len(rest) == 5

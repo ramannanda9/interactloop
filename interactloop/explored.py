@@ -195,49 +195,31 @@ def topic(
     idea_steps: list[dict[str, Any]],
     query: str,
     idea_names: list[str],
-    now: float,
     first_seen: dict[str, float] | None = None,
 ) -> list[dict[str, Any]]:
-    """Every place a topic came up: the places where a matching idea was explained or
-    opened (`idea_steps`, from the memory), and every other answer whose text mentions
-    it. Each carries `excerpt`, the sentence about the topic there (or, failing that, the
-    summary of the idea explained there), and `focus`, the paragraph ("…#p2") or item
-    inside the place that says it, to go straight to it.
+    """Where a topic was explored: the places where a matching idea was explained,
+    opened or gone deeper into (`idea_steps`, from the memory). An answer that only
+    mentions the words isn't one: a passing mention isn't exploring it.
 
-    In order of conversation (when each started), then of place in it: answers made
-    before answers kept their time have none, so a global sort by time would misplace
-    them. `at` is None where the time isn't known."""
+    Each step carries `excerpt`, the sentence there that names the topic or the idea (or,
+    failing that, the idea's summary), and `focus`, the paragraph ("…#p2") or item inside
+    the place that says it, to go straight to it. In order of conversation (when each
+    started), then of place in it: answers made before answers kept their time have
+    none, so a global sort by time would misplace them."""
     patterns = terms(query, idea_names)
     first_seen = first_seen or {}
-    seen = {(s["thread"], s["path"]) for s in idea_steps}
-    steps = list(idea_steps)
     states: dict[str, dict[str, Any]] = {}
     order: dict[str, dict[str, int]] = {}  # thread → answer path → position
     started: dict[str, float] = {}
-    for t in store.list(now, limit=MAX_CONVERSATIONS):
-        state = states[t["id"]] = store.get(t["id"])
+    for tid in {s["thread"] for s in idea_steps}:
+        state = states[tid] = store.get(tid)
         places = list(answers(state))
-        order[t["id"]] = {path: i for i, (path, _) in enumerate(places)}
+        order[tid] = {path: i for i, (path, _) in enumerate(places)}
         times = [a["at"] for _, a in places if isinstance(a.get("at"), (int, float))]
-        if t["id"] in first_seen:
-            times.append(first_seen[t["id"]])
-        started[t["id"]] = min(times, default=t["updated"])
-        for path, answer in places:
-            if (t["id"], path) in seen or not excerpt(place_text(answer), patterns)[0]:
-                continue
-            at = answer.get("at")
-            steps.append(
-                {
-                    "thread": t["id"],
-                    "title": t["title"],
-                    "path": path,
-                    "at": at,
-                    "last": at,
-                    "kinds": ["mentioned"],
-                    "ideas": [],
-                }
-            )
-    steps = [s for s in steps if s["thread"] in states]
+        if tid in first_seen:
+            times.append(first_seen[tid])
+        started[tid] = min(times, default=0.0)
+    steps = list(idea_steps)
     for step in steps:
         node = _node(states[step["thread"]], step["path"])
         text, spot = excerpt(place_text(node), patterns)
