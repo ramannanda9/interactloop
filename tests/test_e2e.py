@@ -354,7 +354,7 @@ def test_full_interaction_loop(page, server) -> None:
         "Now it does.",
     ]
     assert fix.locator(".fixnote").inner_text() == "Fixed “Antigen shown” · 1 line changed"
-    assert fix.locator(".line.changed").all_inner_texts() == ["x += 1\n"]
+    assert fix.locator(".line.changed").all_inner_texts() == ["x += 1"]
 
     # Reload: the thread comes back, explored items open.
     page.reload()
