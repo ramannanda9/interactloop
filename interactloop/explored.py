@@ -190,6 +190,31 @@ def excerpt(texts: list[tuple[str, str]], patterns: list[re.Pattern[str]]) -> tu
     return "", ""
 
 
+_WORD = re.compile(r"[a-z0-9]{4,}")
+MIN_SHARED = 2  # words a sentence must share with an idea to stand for it
+
+
+def _words(text: str) -> set[str]:
+    return {w.removesuffix("s") for w in _WORD.findall(text.lower())}
+
+
+def closest(texts: list[tuple[str, str]], about: str) -> tuple[str, str]:
+    """(the sentence sharing the most words with `about`, an idea's name and summary;
+    where it shows), or ("", "") when none shares MIN_SHARED. Always the text as it is
+    there: an idea's summary is the model's own paraphrase, and can say more than the
+    answer did."""
+    want = _words(about)
+    best, score = ("", ""), MIN_SHARED - 1
+    for text, spot in texts:
+        for sentence in _SENTENCE.split(text):
+            shared = len(want & _words(sentence))
+            if shared > score:
+                s = " ".join(sentence.split())
+                clip = s if len(s) <= EXCERPT else s[:EXCERPT].rstrip() + "…"
+                best, score = (clip, spot), shared
+    return best
+
+
 def topic(
     store: Any,
     idea_steps: list[dict[str, Any]],
@@ -202,8 +227,8 @@ def topic(
     mentions the words isn't one: a passing mention isn't exploring it.
 
     Each step carries `excerpt`, the sentence there that names the topic or the idea (or,
-    failing that, the idea's summary), and `focus`, the paragraph ("…#p2") or item inside
-    the place that says it, to go straight to it. In order of conversation (when each
+    failing that, the one closest in wording to the idea; "" when none is), and `focus`,
+    the paragraph ("…#p2") or item inside the place that says it, to go straight to it. In order of conversation (when each
     started), then of place in it: answers made before answers kept their time have
     none, so a global sort by time would misplace them."""
     patterns = terms(query, idea_names)
@@ -222,10 +247,13 @@ def topic(
     steps = list(idea_steps)
     for step in steps:
         node = _node(states[step["thread"]], step["path"])
-        text, spot = excerpt(place_text(node), patterns)
-        step["excerpt"] = text or next(
-            (i["summary"] for i in step["ideas"] if i.get("summary")), ""
-        )
+        texts = place_text(node)
+        text, spot = excerpt(texts, patterns)
+        if not text:  # no sentence names it: the one closest to the ideas explained here
+            ask = str(node.get("ask") or "") if isinstance(node, dict) else ""
+            about = " ".join(f"{i['concept']} {i.get('summary') or ''}" for i in step["ideas"])
+            text, spot = closest([t for t in texts if t[0] != ask], about)
+        step["excerpt"] = text
         # Where to go: the paragraph or item inside the place that says it.
         step["focus"] = step["path"] + spot
     steps.sort(key=lambda s: (started[s["thread"]], _position(order[s["thread"]], s["path"])))

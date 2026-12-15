@@ -437,7 +437,7 @@ def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
         "a": [turn("a0", "Savings", "Compound interest grows savings. Start early.")],
         "b": [
             turn("b0", "Loans", "APR and simple interest differ."),
-            turn("b1", "And?", "Rates rise."),
+            turn("b1", "And?", "Rates rise. It counts only the principal amount."),
         ],
         "c": [
             turn("c0", "Vaccines", "Antigens."),
@@ -460,7 +460,7 @@ def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
         "a": [("/turns/0", "asked", [{"name": "compound interest"}])],
         "b": [
             ("/turns/0", "asked", [simple, {"name": "APR"}]),
-            ("/turns/1", "asked", [simple]),  # its text doesn't say it: the summary does
+            ("/turns/1", "asked", [simple]),  # its text never names it
         ],
         "c": [
             ("/turns/0", "asked", [{"name": "antigen"}]),
@@ -493,14 +493,15 @@ def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
             "Compound interest grows savings.",
         ),
         ("b", "/turns/0", ["asked"], ["simple interest"], "APR and simple interest differ."),
-        ("b", "/turns/1", ["asked"], ["simple interest"], "interest on the principal only"),
+        # The sentence closest to the idea's summary, never the summary itself.
+        ("b", "/turns/1", ["asked"], ["simple interest"], "It counts only the principal amount."),
         ("c", "/turns/1", ["asked"], ["compound interest"], "Unlike interest, it fades."),
         ("d", "/turns/0", ["asked"], ["compound interest"], "Card interest is high."),
     ]  # fmt: skip — and not "e": mentioning a word isn't exploring it
     assert [s["focus"] for s in got["steps"]] == [  # straight to what says it
         "/turns/0",
         "/turns/0",
-        "/turns/1",  # the summary: no spot inside it
+        "/turns/1",
         "/turns/1/view/items/1",
         "/turns/0#p1",
     ]
@@ -535,3 +536,14 @@ def test_a_name_merged_into_an_idea_finds_it(db) -> None:
     # 10° away: merged into it by meaning, so a search for the name it came as finds it.
     assert asyncio.run(mem.record("a", "/turns/1", "asked", [{"name": "compounding"}])) == [cid]
     assert [k["id"] for k in mem.named("compounding")] == [cid]
+
+
+def test_a_step_never_shows_what_its_answer_did_not_say() -> None:
+    from interactloop.explored import closest
+
+    texts = [("Rates rise. Banks lend.", "#p0"), ("Only the principal counts here.", "#p1")]
+    assert closest(texts, "simple interest: interest on the principal only") == (
+        "Only the principal counts here.",
+        "#p1",
+    )
+    assert closest(texts, "vaccines train antibodies") == ("", "")  # nothing close: nothing
