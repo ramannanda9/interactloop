@@ -288,6 +288,33 @@ class Memory:
             "steps": sorted(steps.values(), key=lambda s: s["at"]),
         }
 
+    def shared(self) -> list[dict[str, Any]]:
+        """Ideas that came up in more than one conversation: each conversation's first
+        place for it, in order of time."""
+        rows = self._db.execute(
+            "SELECT e.concept_id, c.name, e.thread_id, e.path, e.ts FROM memory_events e"
+            " JOIN memory_concepts c ON c.id = e.concept_id"
+            " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
+            " ORDER BY e.ts, e.seq"
+        ).fetchall()
+        ideas: dict[str, dict[str, Any]] = {}
+        for cid, name, tid, path, ts in rows:
+            idea = ideas.setdefault(cid, {"id": cid, "concept": name, "places": {}})
+            idea["places"].setdefault(tid, {"thread": tid, "path": path, "at": ts})
+        return [
+            {**idea, "places": list(idea["places"].values())}
+            for idea in ideas.values()
+            if len(idea["places"]) > 1
+        ]
+
+    def first_seen(self) -> dict[str, float]:
+        """When each conversation first explained or opened a remembered idea."""
+        rows = self._db.execute("SELECT thread_id, MIN(ts) FROM memory_events GROUP BY thread_id")
+        return dict(rows.fetchall())
+
+    def concept_ids(self) -> set[str]:
+        return {row[0] for row in self._db.execute("SELECT id FROM memory_concepts")}
+
     def forget(self, concept_id: str) -> bool:
         """Forget one idea everywhere: its events, its name and its aliases."""
         with self._db:

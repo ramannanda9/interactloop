@@ -307,7 +307,7 @@ class Conversation:
             }
             if cited := _cited_links(state, path, item):
                 deeper["read"] = cited  # the articles behind it: read them this time
-            entry: dict[str, Any] = {"id": _id(), "say": "", "at": round(self._now())}
+            entry: dict[str, Any] = {"id": _id(), "say": "", "at": round(self._now(), 3)}
             if question:
                 deeper["question"] = entry["ask"] = question
             return f"{path}/more/{len(more)}", entry, {**context, "DEEPER": deeper}
@@ -335,7 +335,7 @@ class Conversation:
                 )
 
         slot = f"/turns/{len(state['turns'])}"
-        return slot, {"id": _id(), "ask": ask, "say": "", "at": round(self._now())}, payload
+        return slot, {"id": _id(), "ask": ask, "say": "", "at": round(self._now(), 3)}, payload
 
 
 # ── state helpers ─────────────────────────────────────────────────────────────

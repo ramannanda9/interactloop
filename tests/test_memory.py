@@ -352,8 +352,7 @@ def test_an_idea_has_a_trail_of_every_place_it_came_up(db) -> None:
 
     # Every answer says when it was asked.
     a = store.get("a")
-    assert isinstance(a["turns"][0]["at"], int)
-    assert isinstance(a["turns"][0]["view"]["items"][0]["more"][0]["at"], int)
+    assert a["turns"][0]["at"] < a["turns"][0]["view"]["items"][0]["more"][0]["at"]
 
     client = TestClient(create_app(convo, "fake:model"), base_url="http://127.0.0.1")
     [hit] = client.get("/api/memory/search", params={"q": "interest"}).json()[:1]
@@ -376,3 +375,47 @@ def test_an_idea_has_a_trail_of_every_place_it_came_up(db) -> None:
         "a"
     ] * 3
     assert client.get("/api/memory/nope/trail").status_code == 404
+
+
+def test_the_map_links_conversations_through_their_ideas(db) -> None:
+    from fastapi.testclient import TestClient
+
+    from interactloop.app.server import create_app
+
+    store = ThreadStore(db)
+    ticks = iter(range(1_765_000_000, 1_765_000_100))
+    clock = lambda: float(next(ticks))
+    mem = Memory(db, embedder=FakeEmbedder(), clock=clock)
+    explained = {**STEPS, "concepts": CONCEPTS}
+    llm = StreamingLLM(
+        reply("Interest on interest.", explained),
+        reply("Loans compound too.", {**explained, "built_on": ["compound interest"]}),
+        reply("Start early.", explained),
+        reply("Antigens.", STEPS),
+    )
+    convo = Conversation(store, HarnessResponder(llm), clock=clock, memory=mem)
+    collect(convo, run_input(thread="a", message="What is compound interest?"))
+    collect(convo, run_input(thread="b", message="How does compound interest affect loans?"))
+    collect(convo, run_input(thread="c", message="Why save early?"))
+    collect(convo, run_input(thread="d", message="How do vaccines work?"))
+
+    client = TestClient(
+        create_app(convo, "fake:model", clock=lambda: 1_765_000_500.0), base_url="http://127.0.0.1"
+    )
+    got = client.get("/api/explored").json()
+    assert [c["thread"] for c in got["conversations"]] == ["a", "b", "c", "d"]  # as started
+    assert [c["questions"] for c in got["conversations"]] == [1, 1, 1, 1]
+    links = [(x["kind"], x["from"], x["to"], x["concept"]) for x in got["links"]]
+    assert links == [
+        ("built_on", "a", "b", "compound interest"),  # the answer said so
+        ("shared", "b", "c", "compound interest"),  # next place it came up; a→c is implied
+    ]
+    assert got["links"][0]["to_path"] == "/turns/0" and got["links"][0]["from_path"] == "/turns/0"
+
+    store.delete("b", now=1_765_000_400.0)  # a deleted conversation takes its links along
+    got = client.get("/api/explored").json()
+    assert [(x["kind"], x["from"], x["to"]) for x in got["links"]] == [("shared", "a", "c")]
+
+    store.restore("b", now=1_765_000_401.0)
+    assert client.delete(f"/api/memory/{got['links'][0]['id']}").json() == {"ok": True}
+    assert client.get("/api/explored").json()["links"] == []  # forgotten: no links at all

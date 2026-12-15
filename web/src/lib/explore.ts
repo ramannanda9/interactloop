@@ -55,3 +55,37 @@ function below(value: unknown, path: string): MapNode[] {
 /** How many questions a tree holds, all levels. */
 export const countQuestions = (nodes: MapNode[]): number =>
   nodes.reduce((n, x) => n + 1 + countQuestions(x.children), 0);
+
+/** A line between two conversations on the map, as an SVG path in the gutter left of
+ * their dots (at `x`, heights in `ys`). Longer spans bend further out, so short links
+ * stay inside long ones. Links whose conversations aren't both shown are left out. */
+export interface Arc {
+  key: string;
+  d: string;
+  kind: "built_on" | "shared";
+  label: string;
+}
+
+export function arcs(
+  links: { kind: "built_on" | "shared"; from: string; to: string; concept: string }[],
+  ys: Map<string, number>,
+  x: number,
+  maxBend = x - 2,
+): Arc[] {
+  const placed = links.flatMap((l, i) => {
+    const a = ys.get(l.from);
+    const b = ys.get(l.to);
+    return a === undefined || b === undefined || a === b ? [] : [{ l, i, a, b, span: Math.abs(b - a) }];
+  });
+  const spans = [...new Set(placed.map((p) => p.span))].sort((m, n) => m - n);
+  const step = spans.length > 1 ? (maxBend - 8) / (spans.length - 1) : 0;
+  return placed.map(({ l, i, a, b, span }) => {
+    const bend = x - Math.min(maxBend, 8 + step * spans.indexOf(span));
+    return {
+      key: `${i}:${l.from}>${l.to}:${l.concept}`,
+      d: `M ${x} ${a} C ${bend} ${a}, ${bend} ${b}, ${x} ${b}`,
+      kind: l.kind,
+      label: `${l.kind === "built_on" ? "Built on" : "Shares"} ${l.concept}`,
+    };
+  });
+}

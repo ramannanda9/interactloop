@@ -20,6 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from interactloop.conversation import Conversation, describe_place
+from interactloop.explored import explored
 from interactloop.files import FileError
 
 log = logging.getLogger(__name__)
@@ -138,6 +139,11 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
         except Exception as exc:  # noqa: BLE001 — the embedder failing leaves title search
             log.warning("memory search failed: %r", exc)
             return []
+
+    @app.get("/api/explored")
+    async def explored_map() -> dict:
+        """Every conversation, oldest first, and how they connect through shared ideas."""
+        return explored(convo.store, convo.memory, clock())
 
     @app.get("/api/memory/{concept_id}/trail")
     async def trail(concept_id: str) -> dict:

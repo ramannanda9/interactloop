@@ -97,16 +97,16 @@ function Header({ side, onSide }: { side: boolean; onSide: () => void }) {
   );
 }
 
-/** Opens (or closes) the tree of what this conversation asked. */
+/** Opens (or closes) the map of everything explored, across conversations. */
 function MapButton() {
   const loop = useLoop();
   const on = loop.explore?.kind === "map";
-  if (!loop.state.turns.length) return null;
+  if (!loop.state.turns.length && !loop.threads.length) return null;
   return (
     <button
       className={`hbtn${on ? " on" : ""}`}
       aria-pressed={on}
-      title="What this conversation explored"
+      title="What you've explored, across conversations"
       onClick={() => loop.showExplore(on ? null : { kind: "map" })}
     >
       Map

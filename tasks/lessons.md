@@ -128,3 +128,16 @@ conversation that used a newer view (panels).
 - Rule: any `scrollIntoView` in an effect is guarded by "did the thing I scroll for actually
   change" (compare to a ref), never by the effect's deps alone. Test it in e2e: scroll to the
   bottom, cause updates, assert scrollTop never went down.
+
+## Check live state before reporting status
+- Said agent-harness PR #81 was "still open" from memory of the session; the user had already merged and released it.
+- Rule: before stating whether a PR is open/merged or a release exists, run `gh pr view` / `gh release list`. Never report status from conversation memory.
+
+## Build the scope the person asked for, not the easiest slice of it
+- Asked for a graph of "what we explored … question x over time" right after talking about
+  ideas across chats; built a Map of the open conversation only, and offered the
+  cross-conversation map as a later extra on a new branch. The user meant across
+  conversations all along.
+- Rule: when a request could be one conversation or all of them, look at what the
+  conversation was about just before (here: memory across chats) and take the wider
+  reading, or ask in one line before building. Never ship the narrow slice as the feature.

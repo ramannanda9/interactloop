@@ -151,7 +151,36 @@ export interface Trail {
   steps: TrailStep[];
 }
 
-/** The side panel: what this conversation explored, or where one idea came up. */
+/** A conversation on the map of everything explored, from /api/explored. */
+export interface MapConversation {
+  thread: string;
+  title: string;
+  /** Unix seconds: when it started, and when it last changed. */
+  started: number;
+  updated: number;
+  /** Answers in it, follow-ups included. */
+  questions: number;
+}
+
+/** How two conversations connect: an answer in `to` built on an idea from `from`, or the
+ * idea came up in `from` and next in `to`. */
+export interface MapLink {
+  kind: "built_on" | "shared";
+  from: string;
+  from_path: string;
+  to: string;
+  to_path: string;
+  id?: string;
+  concept: string;
+  at?: number;
+}
+
+export interface Explored {
+  conversations: MapConversation[];
+  links: MapLink[];
+}
+
+/** The side panel: everything explored (across conversations), or where one idea came up. */
 export type Explore = { kind: "map" } | { kind: "trail"; id: string; concept: string };
 
 /** Where an idea matching a search came up, from /api/memory/search. */

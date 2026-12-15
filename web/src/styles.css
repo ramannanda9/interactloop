@@ -332,6 +332,32 @@
     background: var(--surface); border: 2px solid var(--accent); box-sizing: border-box; }
   .trail li.new-thread::after { top: 38px; }
   .trail-thread { font-size: 12px; font-weight: 600; color: var(--ink); padding: 10px 8px 2px; }
+  .explore-sub.tight { margin: 2px 0 4px 26px; }
+  .explore-head .back { font-size: 20px; line-height: 1; }
+  /* The map: conversations down a timeline, lines between those sharing an idea */
+  .convmap { position: relative; padding: 0 10px 0 0; }
+  .convlines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+  .convlines path { fill: none; stroke: var(--accent); stroke-width: 1.5; opacity: .7; }
+  .convlines path.shared { stroke: var(--muted); stroke-dasharray: 3 3; opacity: .8; }
+  .convmap > ol { padding-left: 38px !important; position: relative; }
+  .convmap > ol > li { position: relative; padding: 4px 0 8px; }
+  .convmap > ol > li::before { content: ""; position: absolute; left: -12px; top: 12px; width: 9px; height: 9px;
+    border-radius: 50%; background: var(--surface); border: 2px solid var(--accent); box-sizing: border-box; }
+  .convmap > ol > li.on::before { background: var(--accent); }
+  .conv-head { display: flex; align-items: flex-start; gap: 2px; }
+  .conv-toggle { flex: none; width: 20px; height: 22px; color: var(--muted); border-radius: 5px; }
+  .conv-toggle:hover { background: var(--soft); color: var(--ink); }
+  .conv-title { text-align: left; font-size: 14px; font-weight: 600; padding: 1px 4px; border-radius: 6px; }
+  .conv-title:hover:not(:disabled) { color: var(--accent); }
+  .conv-meta { font-size: 12px; color: var(--muted); margin: 0 0 2px 26px; }
+  .conv-links { list-style: none; margin: 2px 0 4px 26px; padding: 0; font-size: 12px; color: var(--muted); }
+  .conv-links li { padding: 1px 0; }
+  .conv-links li.built_on::before { content: "← "; color: var(--accent); }
+  .conv-links li.shared::before { content: "⇠ "; }
+  .link-idea, .link-from { font-size: 12px; padding: 0; color: var(--ink); text-decoration: underline;
+    text-decoration-color: var(--line); text-underline-offset: 2px; }
+  .link-idea:hover, .link-from:hover:not(:disabled) { color: var(--accent); text-decoration-color: currentColor; }
+  .convmap .qtree { padding: 0 0 0 18px !important; }
   /* Where a link landed: a brief highlight */
   .flash { animation: flash 1.6s ease-out; border-radius: 8px; }
   @keyframes flash { from { background: var(--accent-bg); box-shadow: 0 0 0 6px var(--accent-bg); }

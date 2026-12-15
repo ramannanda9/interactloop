@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { countQuestions, questionTree } from "./explore";
+import { arcs, countQuestions, questionTree } from "./explore";
 import type { ThreadState } from "../types";
 
 const state = {
@@ -63,5 +63,30 @@ describe("questionTree", () => {
   it("finds questions inside panels, and skips answers still streaming", () => {
     expect(tree[1].children.map((n) => n.path)).toEqual(["/turns/1/view/panels/0/items/0/more/0"]);
     expect(countQuestions(tree)).toBe(6);
+  });
+});
+
+describe("arcs", () => {
+  const ys = new Map([
+    ["a", 10],
+    ["b", 50],
+    ["c", 130],
+  ]);
+  it("draws one curve per link between shown conversations, wider for longer spans", () => {
+    const got = arcs(
+      [
+        { kind: "built_on", from: "a", to: "b", concept: "x" },
+        { kind: "shared", from: "a", to: "c", concept: "y" },
+        { kind: "shared", from: "a", to: "gone", concept: "z" },
+      ],
+      ys,
+      30,
+    );
+    expect(got.map((g) => [g.kind, g.label])).toEqual([
+      ["built_on", "Built on x"],
+      ["shared", "Shares y"],
+    ]);
+    expect(got[0].d).toBe("M 30 10 C 22 10, 22 50, 30 50");
+    expect(got[1].d).toBe("M 30 10 C 2 10, 2 130, 30 130");
   });
 });

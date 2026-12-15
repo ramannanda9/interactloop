@@ -756,9 +756,11 @@ def test_the_map_shows_what_a_conversation_explored_and_jumps_there(page) -> Non
 
     page.get_by_role("button", name="Map").click()
     panel = page.locator("aside.explore")
-    assert panel.locator("h2").inner_text() == "What this conversation explored"
-    assert "1 question, 1 more about parts of the answers" in panel.inner_text()
-    top = panel.locator(".qtree > li")
+    assert panel.locator("h2").inner_text() == "What you've explored"
+    here = panel.locator(".convmap > ol > li.on")  # this conversation, unfolded
+    assert here.locator(".conv-title").inner_text() == "How do vaccines work?"
+    assert "1 question, 1 more about parts of the answers" in here.inner_text()
+    top = here.locator(".qtree > li")
     assert top.locator("> .qnode .q").inner_text() == "How do vaccines work?"
     deeper = top.locator("> ol > li > .qnode")
     assert deeper.locator(".q").inner_text() == "Deeper into Antigen shown"
@@ -825,6 +827,28 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         chip = pg.locator(".builds-on .idea-chip")
         assert "compound interest" in chip.inner_text()
 
+        # The map: both conversations, linked by the idea the second built on.
+        pg.get_by_role("button", name="Map").click()
+        convs = pg.locator(".convmap > ol > li")
+        convs.nth(1).wait_for()
+        assert convs.locator(".conv-title").all_inner_texts() == [
+            "What is compound interest?",
+            "How does compound interest affect loans?",
+        ]
+        assert (
+            "2 conversations, 3 questions, 1 link through shared ideas"
+            in pg.locator("aside.explore .explore-sub").first.inner_text()
+        )
+        assert pg.locator(".convlines path.built_on").count() == 1
+        link = convs.nth(1).locator(".conv-links li")
+        assert link.inner_text() == "Built on compound interest from What is compound interest?"
+        convs.nth(0).locator(".conv-toggle").click()  # unfold the other one: its questions
+        convs.nth(0).locator(".qtree .qnode").first.wait_for()
+        assert convs.nth(0).locator(".qtree > li > ol .q").inner_text() == (
+            "Deeper into Compound interest"
+        )
+        pg.keyboard.press("Escape")
+
         chip.hover()
         chip.get_by_role("button", name="Where “compound interest” came up over time").click()
         panel = pg.locator("aside.explore")
@@ -857,6 +881,35 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         )
 
         steps.nth(0).locator(".qnode").click()  # opens the first conversation there
+        pg.wait_for_function(
+            "() => document.querySelector('.sidebar li.on .open')?.textContent"
+            " === 'What is compound interest?'"
+        )
+
+        # A third conversation, seconds later: the map keeps the order they started in
+        # and shows the idea coming up again as a dashed link.
+        pg.keyboard.press("Escape")
+        pg.click(".sidebar .newbtn")
+        pg.wait_for_selector(".hello")
+        ask(pg, "Why save early?")
+        pg.get_by_role("button", name="Map").click()
+        convs = pg.locator(".convmap > ol > li")
+        convs.nth(2).wait_for()
+        assert convs.locator(".conv-title").all_inner_texts() == [
+            "What is compound interest?",
+            "How does compound interest affect loans?",
+            "Why save early?",
+        ]
+        assert pg.locator(".convlines path.built_on").count() == 1
+        assert pg.locator(".convlines path.shared").count() == 1
+        assert convs.nth(2).locator(".conv-links li").inner_text() == (
+            "Also compound interest in How does compound interest affect loans?"
+        )
+        convs.nth(2).locator(".link-idea").click()  # the idea's trail, from the map
+        panel.locator(".trail li").nth(4).wait_for()
+        panel.get_by_role("button", name="Back to the map").click()
+        pg.locator(".convmap").wait_for()
+        pg.locator(".convmap > ol > li").nth(1).locator(".link-from").click()
         pg.wait_for_function(
             "() => document.querySelector('.sidebar li.on .open')?.textContent"
             " === 'What is compound interest?'"
