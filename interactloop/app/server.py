@@ -164,18 +164,18 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
             ideas = await convo.memory.matching(q[:200])
         except Exception as exc:  # noqa: BLE001 — the embedder failing leaves name matches
             log.warning("topic search failed: %r", exc)
-            ideas = [k for k in convo.memory.known() if q.strip().lower() in k["name"].lower()]
+            ideas = convo.memory.named(q)
         q = q.strip()[:200]
         found = topic_steps(
             convo.store,
             convo.memory.steps([k["id"] for k in ideas]),
             q,
-            [k["name"] for k in ideas],
+            [n for k in ideas for n in [k["name"], *k["aka"]]],
             convo.memory.first_seen(),
         )
         return {
             "query": q,
-            "ideas": [{"id": k["id"], "concept": k["name"]} for k in ideas],
+            "ideas": [{"id": k["id"], "concept": k["name"], "aka": k["aka"]} for k in ideas],
             "steps": described(found),
         }
 

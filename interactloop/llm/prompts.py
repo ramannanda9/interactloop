@@ -60,7 +60,8 @@ Format, exactly:
   "fixes": "<optional: the 'at' of the CODE entry this corrects>",
   "commands": ["<optional, only when told you can: commands to suggest>"],
   "followups": ["0-3 natural next questions, under 9 words each"],
-  "concepts": [{{"name": "short noun phrase", "summary": "one plain sentence"}}],
+  "concepts": [{{"name": "short noun phrase", "summary": "one plain sentence",
+                "aka": ["<other names it goes by: acronym or full form, synonyms>"]}}],
   "built_on": ["<only with FAMILIAR: the concepts from it this reply builds on>"]}}
 
 Choosing the reply:

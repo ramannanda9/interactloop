@@ -297,7 +297,7 @@ function TopicTimeline({ q, onGo }: { q: string; onGo: () => void }) {
             key={`${s.thread}${s.path}`}
             s={s}
             many={topic.ideas.length > 1}
-            marks={marker(q, topic.ideas.map((i) => i.concept))}
+            marks={marker(q, topic.ideas.flatMap((i) => [i.concept, ...i.aka]))}
             newThread={i === 0 || topic.steps[i - 1].thread !== s.thread}
             onGo={onGo}
           />

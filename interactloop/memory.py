@@ -69,6 +69,7 @@ EMBEDDER = "Qwen/Qwen3-Embedding-0.6B"  # local, ~1.2 GB; ~40 ms a text on a lap
 UNTUNED = Tuning(auto_merge=0.95, ask_judge=0.50, related=0.50)  # any other model: careful
 MAX_FAMILIAR = 5
 MAX_FOUND = 8  # ideas a search returns
+MAX_AKA = 8  # other names kept per idea
 MAX_CONCEPTS = 4  # per answer
 
 # What an event says. The first three: the answer explained it (because they asked, went
@@ -109,6 +110,8 @@ class Memory:
         have = {row[1] for row in self._db.execute("PRAGMA table_info(memory_concepts)")}
         if "model" not in have:
             self._db.execute("ALTER TABLE memory_concepts ADD COLUMN model TEXT")
+        if "aka" not in have:  # other names to find it by (a JSON list): never to merge on
+            self._db.execute("ALTER TABLE memory_concepts ADD COLUMN aka TEXT")
         # Threads live in the same file (ThreadStore); a bare test database has none.
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS threads ("
@@ -140,7 +143,12 @@ class Memory:
         ids: list[str] = []
         for c in concepts[:MAX_CONCEPTS]:
             res = await self.registry.aresolve(c["name"], c.get("summary", ""))
-            self._save(self.registry.get(res.concept_id))
+            entry = self.registry.get(res.concept_id)
+            self._save(entry)
+            # The name it came as (when merged into another) and its other names, to find
+            # it by in a search. Kept apart from the registry's aliases: a loose "other
+            # name" must never merge two ideas.
+            self._add_aka(entry.id, entry.name, [c["name"], *_names(c.get("aka"))])
             if res.concept_id not in ids:
                 ids.append(res.concept_id)
         self._events(thread_id, path, kind, ids)
@@ -182,6 +190,22 @@ class Memory:
         )
         self._db.commit()
 
+    def _add_aka(self, concept_id: str, name: str, names: list[str]) -> None:
+        row = self._db.execute(
+            "SELECT aka FROM memory_concepts WHERE id = ?", (concept_id,)
+        ).fetchone()
+        have = json.loads(row[0]) if row and row[0] else []
+        seen = {normalize(n) for n in [name, *have]}
+        for n in names:
+            if normalize(n) and normalize(n) not in seen:
+                seen.add(normalize(n))
+                have.append(n)
+        self._db.execute(
+            "UPDATE memory_concepts SET aka = ? WHERE id = ?",
+            (json.dumps(have[:MAX_AKA], ensure_ascii=False), concept_id),
+        )
+        self._db.commit()
+
     # ── reading ───────────────────────────────────────────────────────────────
 
     async def familiar(self, text: str, thread_id: str) -> list[dict[str, Any]]:
@@ -203,17 +227,24 @@ class Memory:
         ]
 
     async def matching(self, text: str) -> list[dict[str, Any]]:
-        """Ideas a search means: those whose name contains it (latest first), then those
-        close in meaning."""
+        """Ideas a search means: those whose name or other name ("aka": "MoE" for "Mixture
+        of experts") contains it, latest first; then those close in meaning."""
         known = self.known()
-        q = normalize(text)
-        if not q:
+        named = self.named(text, known)
+        if not named and not normalize(text):
             return []
-        named = [k for k in known if q in normalize(k["name"])]
-        named.sort(key=lambda k: -k["last"])
         seen = {k["id"] for k in named}
         near = [k for k in await self._related(text, known) if k["id"] not in seen]
         return (named + near)[:MAX_FOUND]
+
+    def named(self, text: str, known: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """Ideas whose name or other name contains `text`, latest first."""
+        q = normalize(text)
+        if not q:
+            return []
+        known = self.known() if known is None else known
+        named = [k for k in known if any(q in normalize(n) for n in [k["name"], *k["aka"]])]
+        return sorted(named, key=lambda k: -k["last"])
 
     async def _related(self, text: str, known: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Concepts bearing on `text`, closest first: by meaning with an embedder,
@@ -231,8 +262,8 @@ class Memory:
         """Per concept, from the events of threads that still exist (not deleted).
         `places`: where it came up, one per conversation (its latest spot), oldest first."""
         rows = self._db.execute(
-            "SELECT c.id, c.name, c.summary, c.vector, c.model, e.kind, e.ts, t.title, t.id,"
-            " e.path"
+            "SELECT c.id, c.name, c.summary, c.vector, c.model, c.aka, e.kind, e.ts, t.title,"
+            " t.id, e.path"
             " FROM memory_events e"
             " JOIN memory_concepts c ON c.id = e.concept_id"
             " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
@@ -240,12 +271,13 @@ class Memory:
             (exclude or "",),
         ).fetchall()
         out: dict[str, dict[str, Any]] = {}
-        for cid, name, summary, vector, model, kind, ts, title, tid, path in rows:
+        for cid, name, summary, vector, model, aka, kind, ts, title, tid, path in rows:
             k = out.setdefault(
                 cid,
                 {
                     "id": cid,
                     "name": name,
+                    "aka": json.loads(aka) if aka else [],
                     "summary": summary,
                     "vector": json.loads(vector) if vector and model == self.model else None,
                     "explained": 0,
@@ -484,3 +516,10 @@ def _brief(k: dict[str, Any]) -> dict[str, Any]:
     if k["interest"]:
         out["explored"] = True  # opened it, went deeper, or asked about it
     return out
+
+
+def _names(value: Any) -> list[str]:
+    """Other names a reply gave an idea: short strings only."""
+    if not isinstance(value, list):
+        return []
+    return [v.strip() for v in value if isinstance(v, str) and 0 < len(v.strip()) <= 60]

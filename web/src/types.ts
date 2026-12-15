@@ -160,7 +160,7 @@ export type TopicStep = Omit<TrailStep, "at" | "last"> & {
 /** Every place any idea matching a search came up, from /api/memory/topic. */
 export interface Topic {
   query: string;
-  ideas: { id: string; concept: string }[];
+  ideas: { id: string; concept: string; aka: string[] }[];
   steps: TopicStep[];
 }
 

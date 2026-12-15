@@ -510,3 +510,28 @@ def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
     # Ideas match by name as you type, as the sidebar's search does.
     rest = client.get("/api/memory/topic", params={"q": "rest"}).json()["steps"]
     assert len(rest) == 5
+
+
+def test_other_names_find_an_idea_but_never_merge_two(db) -> None:
+    store = ThreadStore(db)
+    store.put("a", {"turns": [], "opened": []}, now=1.0)
+    mem = Memory(db)  # no embedder: names only
+    moe = {"name": "Mixture of experts", "summary": "routing tokens to experts",
+           "aka": ["MoE", "sparse experts", "mixture of experts", 7, ""]}  # fmt: skip
+    (cid,) = asyncio.run(mem.record("a", "/turns/0", "asked", [moe]))
+    found = asyncio.run(mem.matching("MOE"))
+    assert [k["id"] for k in found] == [cid]
+    assert found[0]["aka"] == ["MoE", "sparse experts"]  # not its own name, nor junk
+    # Another idea named like one of its other names is its own idea: an other name is for
+    # finding, not for deciding two ideas are the same.
+    (other,) = asyncio.run(mem.record("a", "/turns/1", "asked", [{"name": "sparse experts"}]))
+    assert other != cid
+
+
+def test_a_name_merged_into_an_idea_finds_it(db) -> None:
+    ThreadStore(db).put("a", {"turns": [], "opened": []}, now=1.0)
+    mem = Memory(db, embedder=FakeEmbedder())
+    (cid,) = asyncio.run(mem.record("a", "/turns/0", "asked", [{"name": "compound interest"}]))
+    # 10° away: merged into it by meaning, so a search for the name it came as finds it.
+    assert asyncio.run(mem.record("a", "/turns/1", "asked", [{"name": "compounding"}])) == [cid]
+    assert [k["id"] for k in mem.named("compounding")] == [cid]
