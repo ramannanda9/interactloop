@@ -331,7 +331,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
       if (busy) return;
       if (place.thread === threadId) {
         setOpen((o) => new Set([...o, ...itemsToOpen(place.path)]));
-        const turn = state.turns[Number(place.path.split("/")[2])];
+        const turn = state.turns[parseInt(place.path.split("/")[2], 10)]; // "3", or "3#p1"
         if (turn) setFolded((f) => (f.has(turn.id) ? new Set([...f].filter((x) => x !== turn.id)) : f));
         requestAnimationFrame(() => requestAnimationFrame(() => showPath(place.path)));
         return;

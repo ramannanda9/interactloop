@@ -923,7 +923,15 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
             "() => document.querySelector('aside.explore h2')?.textContent === '“interest” over time'"
         )
         panel.locator(".trail li").nth(4).wait_for()
-        assert "1 idea, 5 places in 3 conversations" in panel.inner_text()
+        assert "5 places in 3 conversations, 1 remembered idea." in panel.inner_text()
+        first_step = panel.locator(".trail li").nth(0)
+        assert first_step.locator("mark").first.inner_text().lower() == "compound interest"
+        # It goes to what said it: the item inside the answer, opened and flashed.
+        first_step.locator(".qnode").click()
+        pg.wait_for_function(
+            "() => { const el = document.querySelector('.item[data-path=\"/turns/0/view/items/0\"]');"
+            " return el && el.classList.contains('open') && el.classList.contains('flash'); }"
+        )
         assert panel.locator(".step-ideas").count() == 0  # one idea: not repeated on each step
         pg.fill(".sidebar .search", "")  # cleared: the whole map again
         pg.wait_for_function(

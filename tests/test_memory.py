@@ -429,14 +429,46 @@ def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
     store = ThreadStore(db)
     ticks = iter(range(1_765_000_000, 1_765_000_100))
     mem = Memory(db, clock=lambda: float(next(ticks)))  # no embedder: names only
-    for tid, ask in (("a", "Savings"), ("b", "Loans"), ("c", "Vaccines")):
-        store.put(tid, {"turns": [{"id": tid, "ask": ask, "say": ""}], "opened": []}, now=1.0)
-    asyncio.run(mem.record("a", "/turns/0", "asked", [{"name": "compound interest"}]))
-    asyncio.run(mem.record("c", "/turns/0", "asked", [{"name": "antigen"}]))
-    asyncio.run(
-        mem.record("b", "/turns/0", "asked", [{"name": "simple interest"}, {"name": "APR"}])
-    )
-    asyncio.run(mem.record("a", "/turns/0", "deeper", [{"name": "simple interest"}]))
+
+    def turn(tid, ask, say):
+        return {"id": tid, "ask": ask, "say": say}
+
+    threads = {
+        "a": [turn("a0", "Savings", "Compound interest grows savings. Start early.")],
+        "b": [
+            turn("b0", "Loans", "APR and simple interest differ."),
+            turn("b1", "And?", "Rates rise."),
+        ],
+        "c": [
+            turn("c0", "Vaccines", "Antigens."),
+            {  # said in an item, further down the answer
+                **turn("c1", "Last?", "It wanes."),
+                "view": {
+                    "type": "steps",
+                    "items": [
+                        {"label": "Peak", "detail": "Weeks in."},
+                        {"label": "Waning", "detail": "Unlike interest, it fades."},
+                    ],
+                },
+            },
+        ],
+        "d": [turn("d0", "Budget", "Pay it first.\n\nCard interest is high.")],  # 2nd paragraph
+    }
+    simple = {"name": "simple interest", "summary": "interest on the principal only"}
+    ideas = {  # what each conversation's answers explained, as they happened
+        "a": [("/turns/0", "asked", [{"name": "compound interest"}])],
+        "b": [
+            ("/turns/0", "asked", [simple, {"name": "APR"}]),
+            ("/turns/1", "asked", [simple]),  # its text doesn't say it: the summary does
+        ],
+        "c": [("/turns/0", "asked", [{"name": "antigen"}])],
+        "d": [],
+    }
+    for tid, turns in threads.items():  # one after another, on one clock
+        store.put(tid, {"turns": turns, "opened": []}, now=float(next(ticks)))
+        for path, kind, concepts in ideas[tid]:
+            asyncio.run(mem.record(tid, path, kind, concepts))
+    asyncio.run(mem.record("a", "/turns/0", "deeper", [{"name": "simple interest"}]))  # later
 
     client = TestClient(
         create_app(Conversation(store, None, memory=mem)), base_url="http://127.0.0.1"
@@ -444,12 +476,29 @@ def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
     got = client.get("/api/memory/topic", params={"q": "INTEREST"}).json()
     assert sorted(i["concept"] for i in got["ideas"]) == ["compound interest", "simple interest"]
     steps = [
-        (s["thread"], s["asked"], s["kinds"], sorted(i["concept"] for i in s["ideas"]))
+        (s["thread"], s["path"], s["kinds"], sorted(i["concept"] for i in s["ideas"]), s["excerpt"])
         for s in got["steps"]
     ]
-    assert steps == [  # one step per place, every matching idea named on it
-        ("a", "Savings", ["asked", "deeper"], ["compound interest", "simple interest"]),
-        ("b", "Loans", ["asked"], ["simple interest"]),  # APR doesn't match the search
+    assert steps == [  # by conversation, then place; each led by what it said about it
+        ("a", "/turns/0", ["asked", "deeper"], ["compound interest", "simple interest"],
+         "Compound interest grows savings."),
+        ("b", "/turns/0", ["asked"], ["simple interest"], "APR and simple interest differ."),
+        ("b", "/turns/1", ["asked"], ["simple interest"], "interest on the principal only"),
+        ("c", "/turns/1", ["mentioned"], [], "Unlike interest, it fades."),  # no idea: the text
+        ("d", "/turns/0", ["mentioned"], [], "Card interest is high."),
+    ]  # fmt: skip
+    assert [s["focus"] for s in got["steps"]] == [  # straight to what says it
+        "/turns/0",
+        "/turns/0",
+        "/turns/1",  # the summary: no spot inside it
+        "/turns/1/view/items/1",
+        "/turns/0#p1",
     ]
+    mentioned = got["steps"][3]
+    assert mentioned["at"] is None and mentioned["asked"] == "Last?"  # an answer with no time
     assert client.get("/api/memory/topic", params={"q": " "}).json()["steps"] == []
     assert client.get("/api/memory/topic", params={"q": "zebra"}).json()["steps"] == []
+    # Ideas match by name as you type (as the sidebar's search does), but text only by
+    # whole words: "rest" finds the interest ideas, and no answer that merely says "interest".
+    rest = client.get("/api/memory/topic", params={"q": "rest"}).json()["steps"]
+    assert rest and all(s["kinds"] != ["mentioned"] for s in rest)

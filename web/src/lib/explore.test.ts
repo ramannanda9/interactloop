@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arcs, countQuestions, questionTree } from "./explore";
+import { arcs, countQuestions, marker, questionTree } from "./explore";
 import type { ThreadState } from "../types";
 
 const state = {
@@ -88,5 +88,17 @@ describe("arcs", () => {
     ]);
     expect(got[0].d).toBe("M 30 10 C 22 10, 22 50, 30 50");
     expect(got[1].d).toBe("M 30 10 C 2 10, 2 130, 30 130");
+  });
+});
+
+describe("marker", () => {
+  it("marks the search and idea names as whole words, any case, regex characters literal", () => {
+    const re = marker("MOE", ["MoE routing"])!;
+    const hits = (t: string) => [...t.matchAll(re)].map((m) => m[0]);
+    expect(hits("An moe layer; MoE  routing works")).toEqual(["moe", "MoE  routing"]);
+    expect(hits("homoeostasis")).toEqual([]);
+    const dot = marker("a.b", [])!;
+    expect([..."axb a.b".matchAll(dot)].map((m) => m[0])).toEqual(["a.b"]);
+    expect(marker(" ", [])).toBeNull();
   });
 });

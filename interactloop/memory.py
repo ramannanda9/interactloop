@@ -281,19 +281,20 @@ class Memory:
     def steps(self, concept_ids: list[str]) -> list[dict[str, Any]]:
         """Each place (an answer or item) where any of these ideas came up, oldest first,
         in conversations that still exist: what happened there (`kinds`) and which of the
-        ideas (`ideas`: id and name)."""
+        ideas (`ideas`: id, name and summary)."""
         if not concept_ids:
             return []
         marks = ",".join("?" * len(concept_ids))
         rows = self._db.execute(
-            "SELECT e.ts, e.kind, e.path, t.id, t.title, c.id, c.name FROM memory_events e"
+            "SELECT e.ts, e.kind, e.path, t.id, t.title, c.id, c.name, c.summary"
+            " FROM memory_events e"
             " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
             " JOIN memory_concepts c ON c.id = e.concept_id"
             f" WHERE e.concept_id IN ({marks}) ORDER BY e.ts, e.seq",
             concept_ids,
         ).fetchall()
         steps: dict[tuple[str, str], dict[str, Any]] = {}
-        for ts, kind, path, tid, title, cid, name in rows:
+        for ts, kind, path, tid, title, cid, name, summary in rows:
             step = steps.setdefault(
                 (tid, path),
                 {
@@ -310,7 +311,7 @@ class Memory:
             if kind not in step["kinds"]:
                 step["kinds"].append(kind)
             if all(i["id"] != cid for i in step["ideas"]):
-                step["ideas"].append({"id": cid, "concept": name})
+                step["ideas"].append({"id": cid, "concept": name, "summary": summary})
         return sorted(steps.values(), key=lambda s: s["at"])
 
     def shared(self) -> list[dict[str, Any]]:

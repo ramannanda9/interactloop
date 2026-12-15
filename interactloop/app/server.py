@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from interactloop.conversation import Conversation, describe_place
 from interactloop.explored import explored
+from interactloop.explored import topic as topic_steps
 from interactloop.files import FileError
 
 log = logging.getLogger(__name__)
@@ -155,7 +156,8 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
 
     @app.get("/api/memory/topic")
     async def topic(q: str = "") -> dict:
-        """Every place any idea matching `q` came up, oldest first: a topic over time."""
+        """Every place `q` came up, oldest first: where an idea matching it was explained
+        or opened, and every answer that mentions it, each with the sentence about it."""
         if convo.memory is None or not q.strip():
             return {"query": q, "ideas": [], "steps": []}
         try:
@@ -163,11 +165,19 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
         except Exception as exc:  # noqa: BLE001 — the embedder failing leaves name matches
             log.warning("topic search failed: %r", exc)
             ideas = [k for k in convo.memory.known() if q.strip().lower() in k["name"].lower()]
-        steps = convo.memory.steps([k["id"] for k in ideas])
+        q = q.strip()[:200]
+        found = topic_steps(
+            convo.store,
+            convo.memory.steps([k["id"] for k in ideas]),
+            q,
+            [k["name"] for k in ideas],
+            clock(),
+            convo.memory.first_seen(),
+        )
         return {
             "query": q,
             "ideas": [{"id": k["id"], "concept": k["name"]} for k in ideas],
-            "steps": described(steps),
+            "steps": described(found),
         }
 
     @app.get("/api/memory/{concept_id}/trail")

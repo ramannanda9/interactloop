@@ -144,8 +144,18 @@ export type TrailStep = Place & {
   start: string;
 };
 
-/** A place on a topic's timeline: which of the matching ideas came up there. */
-export type TopicStep = TrailStep & { ideas: { id: string; concept: string }[] };
+/** A place on a topic's timeline. */
+export type TopicStep = Omit<TrailStep, "at" | "last"> & {
+  /** Unix seconds; null for answers made before answers kept their time. */
+  at: number | null;
+  last: number | null;
+  /** Which of the matching ideas came up here ("mentioned" places have none). */
+  ideas: { id: string; concept: string; summary?: string }[];
+  /** The sentence about the topic here (or the summary of the idea explained). */
+  excerpt: string;
+  /** Where that sentence is: the place, one of its items, or a paragraph ("…#p2"). */
+  focus: string;
+};
 
 /** Every place any idea matching a search came up, from /api/memory/topic. */
 export interface Topic {

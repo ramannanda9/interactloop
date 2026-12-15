@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { arcs, countQuestions, questionTree, type MapNode } from "../lib/explore";
+import { arcs, countQuestions, marker, questionTree, type MapNode } from "../lib/explore";
 import { useLoop } from "../loop";
-import type { Explored, ThreadState, Topic, Trail, TrailStep } from "../types";
+import type { Explored, ThreadState, Topic, TopicStep, Trail, TrailStep } from "../types";
 import { day } from "./Answer";
 
 const WIDE = "(min-width: 900px)";
@@ -286,24 +286,89 @@ function TopicTimeline({ q, onGo }: { q: string; onGo: () => void }) {
   return (
     <>
       <p className="explore-sub">
-        {topic.ideas.length} {topic.ideas.length === 1 ? "idea" : "ideas"}, {topic.steps.length}{" "}
-        {topic.steps.length === 1 ? "place" : "places"}
-        {threads > 1 && ` in ${threads} conversations`}, from {day(topic.steps[0].at)}. Clear the search to see
-        everything.
+        {topic.steps.length} {topic.steps.length === 1 ? "place" : "places"}
+        {threads > 1 && ` in ${threads} conversations`}
+        {!!topic.ideas.length && `, ${topic.ideas.length} remembered ${topic.ideas.length === 1 ? "idea" : "ideas"}`}.
+        Clear the search to see everything.
       </p>
       <ol className="trail">
         {topic.steps.map((s, i) => (
-          <TrailItem
+          <TopicItem
             key={`${s.thread}${s.path}`}
             s={s}
-            ideas={topic.ideas.length > 1 ? s.ideas : undefined}
+            many={topic.ideas.length > 1}
+            marks={marker(q, topic.ideas.map((i) => i.concept))}
             newThread={i === 0 || topic.steps[i - 1].thread !== s.thread}
             onGo={onGo}
-            disabled={loop.busy}
           />
         ))}
       </ol>
     </>
+  );
+}
+
+function Marked({ text, marks }: { text: string; marks: RegExp | null }) {
+  if (!marks) return <>{text}</>;
+  const out: React.ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(marks)) {
+    out.push(text.slice(last, m.index), <mark key={m.index}>{m[0]}</mark>);
+    last = m.index! + m[0].length;
+  }
+  out.push(text.slice(last));
+  return <>{out}</>;
+}
+
+/** One place on a topic's timeline: what was said about it there first, then what
+ * happened and when, then the question it answered, for context. */
+function TopicItem({
+  s,
+  many,
+  marks,
+  newThread,
+  onGo,
+}: {
+  s: TopicStep;
+  many: boolean;
+  marks: RegExp | null;
+  newThread: boolean;
+  onGo: () => void;
+}) {
+  const loop = useLoop();
+  const what = s.kinds.map((k) => KIND[k] ?? k).join(", ");
+  const asked = s.asked || (s.under ? `Deeper into ${s.under}` : "");
+  return (
+    <li className={newThread ? "new-thread" : undefined}>
+      {newThread && <div className="trail-thread">{s.title}</div>}
+      <button
+        className="qnode"
+        disabled={loop.busy}
+        onClick={() => (loop.goTo({ thread: s.thread, title: s.title, path: s.focus || s.path, last: s.at ?? 0 }), onGo())}
+      >
+        <span className="q excerpt">
+          <Marked text={s.excerpt || asked || "(no longer there)"} marks={marks} />
+        </span>
+        <span className="meta">
+          {what}
+          {s.at != null && <> · {when(s.at)}</>}
+        </span>
+        {asked && s.excerpt && <span className="meta asked">asked: “{asked}”</span>}
+      </button>
+      {many && !!s.ideas.length && (
+        <div className="step-ideas">
+          {s.ideas.map((i) => (
+            <button
+              key={i.id}
+              className="link-idea"
+              title="Where this idea came up over time"
+              onClick={() => loop.showExplore({ kind: "trail", id: i.id, concept: i.concept })}
+            >
+              {i.concept}
+            </button>
+          ))}
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -312,6 +377,7 @@ const KIND: Record<string, string> = {
   explain: "explained a passage",
   deeper: "went deeper",
   opened: "opened",
+  mentioned: "mentioned",
 };
 
 function IdeaTrail({ id, onGo }: { id: string; onGo: () => void }) {
