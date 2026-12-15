@@ -5,7 +5,7 @@
 import { HttpAgent } from "@ag-ui/client";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { explored, itemsToOpen } from "./lib/paths";
-import { emptyState, type Place, type ThreadState, type Usage, type WebInfo } from "./types";
+import { emptyState, type Explore, type Place, type ThreadState, type Usage, type WebInfo } from "./types";
 
 export interface ThreadInfo {
   id: string;
@@ -61,6 +61,9 @@ export interface Loop {
   forgotten: Set<string>;
   /** Open a conversation at the answer or item where an idea came up. */
   goTo(place: Place): void;
+  /** The side panel showing what was explored, if open. */
+  explore: Explore | null;
+  showExplore(e: Explore | null): void;
 
   isFolded(turnId: string): boolean;
   toggleFold(turnId: string): void;
@@ -124,6 +127,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
   const [threads, setThreads] = useState<ThreadInfo[]>([]);
   const [deleted, setDeleted] = useState<(ThreadInfo & { wasOpen: boolean }) | null>(null);
   const [forgotten, setForgotten] = useState<Set<string>>(new Set());
+  const [explore, setExplore] = useState<Explore | null>(null);
   const focus = useRef<Place | null>(null); // where to scroll once its thread has loaded
   const openedSinceRun = useRef(new Set<string>());
   const runs = useRef(0); // a thread load that lands after a run started must not undo it
@@ -323,12 +327,16 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
       if (busy) return;
       if (place.thread === threadId) {
         setOpen((o) => new Set([...o, ...itemsToOpen(place.path)]));
+        const turn = state.turns[Number(place.path.split("/")[2])];
+        if (turn) setFolded((f) => (f.has(turn.id) ? new Set([...f].filter((x) => x !== turn.id)) : f));
         requestAnimationFrame(() => requestAnimationFrame(() => showPath(place.path)));
         return;
       }
       focus.current = place;
       loop.openThread(place.thread);
     },
+    explore,
+    showExplore: setExplore,
 
     isFolded: (id) => folded.has(id),
     toggleFold: (id) =>

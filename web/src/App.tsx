@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ExplorePanel } from "./components/Explore";
 import { Answer } from "./components/Answer";
 import { turnOf } from "./lib/paths";
 import { matchThreads } from "./lib/search";
@@ -38,6 +39,7 @@ export function App() {
           </main>
           <Composer />
         </div>
+        <ExplorePanel />
       </div>
       <UndoToast />
       <ExplainSelection />
@@ -89,8 +91,26 @@ function Header({ side, onSide }: { side: boolean; onSide: () => void }) {
         ☰
       </button>
       <h1>interactloop</h1>
+      <MapButton />
       <UsageChip />
     </header>
+  );
+}
+
+/** Opens (or closes) the tree of what this conversation asked. */
+function MapButton() {
+  const loop = useLoop();
+  const on = loop.explore?.kind === "map";
+  if (!loop.state.turns.length) return null;
+  return (
+    <button
+      className={`hbtn${on ? " on" : ""}`}
+      aria-pressed={on}
+      title="What this conversation explored"
+      onClick={() => loop.showExplore(on ? null : { kind: "map" })}
+    >
+      Map
+    </button>
   );
 }
 

@@ -116,6 +116,8 @@ export interface Answer {
   /** Ideas from earlier conversations this answer built on, linked to where they came up. */
   builds_on?: (Place & { concept: string; id?: string })[];
   pending?: boolean;
+  /** When it was asked, Unix seconds (answers made before this was kept have none). */
+  at?: number;
 }
 
 /** Where an idea came up: a conversation, and the answer or item in it. */
@@ -127,6 +129,30 @@ export interface Place {
   /** Unix seconds. */
   last: number;
 }
+
+/** One place an idea came up, from /api/memory/{id}/trail. */
+export type TrailStep = Place & {
+  /** First time it came up here, Unix seconds (`last`: the latest). */
+  at: number;
+  /** What happened: "asked", "explain", "deeper", "opened". */
+  kinds: string[];
+  /** The question asked here, or the label of the item opened. */
+  asked: string;
+  /** The item a question was asked about. */
+  under: string;
+  /** The conversation's question it grew from. */
+  start: string;
+};
+
+export interface Trail {
+  id: string;
+  concept: string;
+  summary: string;
+  steps: TrailStep[];
+}
+
+/** The side panel: what this conversation explored, or where one idea came up. */
+export type Explore = { kind: "map" } | { kind: "trail"; id: string; concept: string };
 
 /** Where an idea matching a search came up, from /api/memory/search. */
 export type Found = Place & { id: string; concept: string };

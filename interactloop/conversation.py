@@ -307,7 +307,7 @@ class Conversation:
             }
             if cited := _cited_links(state, path, item):
                 deeper["read"] = cited  # the articles behind it: read them this time
-            entry: dict[str, Any] = {"id": _id(), "say": ""}
+            entry: dict[str, Any] = {"id": _id(), "say": "", "at": round(self._now())}
             if question:
                 deeper["question"] = entry["ask"] = question
             return f"{path}/more/{len(more)}", entry, {**context, "DEEPER": deeper}
@@ -335,7 +335,7 @@ class Conversation:
                 )
 
         slot = f"/turns/{len(state['turns'])}"
-        return slot, {"id": _id(), "ask": ask, "say": ""}, payload
+        return slot, {"id": _id(), "ask": ask, "say": "", "at": round(self._now())}, payload
 
 
 # ── state helpers ─────────────────────────────────────────────────────────────
@@ -421,6 +421,33 @@ def _item_or_turn(state: dict, path: str) -> str:
         return path
     _item_at(state, path)
     return path
+
+
+def describe_place(state: dict, path: str) -> dict[str, str]:
+    """What happened at a place, in words, for a trail of where an idea came up:
+    `asked`, the question (or, for an item opened, its label); `under`, the item a
+    question was asked about; `start`, the conversation's question it all grew from.
+    Empty strings for a place that no longer exists."""
+    out = {"asked": "", "under": "", "start": ""}
+    parts = path.strip("/").split("/")
+    if len(parts) < 2 or parts[0] != "turns" or not parts[1].isdigit():
+        return out
+    try:
+        out["start"] = str(_resolve(state, f"/turns/{parts[1]}").get("ask") or "")
+        node = _resolve(state, path)
+    except (RunError, AttributeError):
+        return out
+    if not isinstance(node, dict):
+        return out
+    if len(parts) >= 2 and parts[-2] == "more":  # a question asked about an item
+        item = _resolve(state, path.rsplit("/", 2)[0])
+        out["under"] = str(item.get("label") or "") if isinstance(item, dict) else ""
+        out["asked"] = str(node.get("ask") or "")
+    elif "label" in node:  # an item opened
+        out["asked"] = str(node["label"])
+    else:  # a turn
+        out["asked"] = str(node.get("ask") or "")
+    return out
 
 
 def _label_at(state: dict, path: str) -> str | None:

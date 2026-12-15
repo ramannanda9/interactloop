@@ -301,6 +301,37 @@
   .idea-forget:hover:not(:disabled) { background: var(--soft); color: var(--ink); }
   @media (hover: none) { .idea-forget { opacity: 1; } }
   .idea-chip.gone .idea-open { text-decoration: line-through; color: var(--muted); }
+  .idea-trail { width: 22px; height: 22px; border-radius: 999px; color: var(--muted); }
+  .idea-trail:hover { background: var(--soft); color: var(--accent); }
+  .hbtn.on { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
+
+  /* Explore panel: a conversation's question tree, or one idea's trail */
+  .explore { flex: none; width: 340px; border-left: 1px solid var(--line); background: var(--surface);
+    display: flex; flex-direction: column; min-height: 0; overflow-y: auto; padding: 0 0 16px; }
+  @media (max-width: 899px) {
+    .explore { position: absolute; inset: 0 0 0 auto; width: min(100%, 420px); z-index: 6;
+      box-shadow: var(--shadow); }
+  }
+  .explore-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 4px 16px;
+    position: sticky; top: 0; background: var(--surface); }
+  .explore-head h2 { flex: 1; margin: 0; font-size: 15px; }
+  .explore-head .act { width: 28px; height: 28px; border-radius: 7px; color: var(--muted); }
+  .explore-head .act:hover { background: var(--soft); color: var(--ink); }
+  .explore-sub, .explore-none { margin: 0 16px 10px; font-size: 13px; color: var(--muted); }
+  .explore ol { list-style: none; margin: 0; padding: 0; }
+  .qtree, .trail { padding: 0 10px !important; }
+  .qtree ol { margin-left: 13px !important; padding-left: 10px !important; border-left: 1px solid var(--line); }
+  .qnode { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%;
+    padding: 6px 8px; border-radius: 8px; text-align: left; font-size: 14px; }
+  .qnode:hover:not(:disabled) { background: var(--soft); }
+  .qnode .q { line-height: 1.35; }
+  .qnode .meta { font-size: 12px; color: var(--muted); }
+  .trail li { position: relative; padding-left: 16px; }
+  .trail li::before { content: ""; position: absolute; left: 4px; top: 0; bottom: 0; width: 1px; background: var(--line); }
+  .trail li::after { content: ""; position: absolute; left: 0; top: 14px; width: 9px; height: 9px; border-radius: 50%;
+    background: var(--surface); border: 2px solid var(--accent); box-sizing: border-box; }
+  .trail li.new-thread::after { top: 38px; }
+  .trail-thread { font-size: 12px; font-weight: 600; color: var(--ink); padding: 10px 8px 2px; }
   /* Where a link landed: a brief highlight */
   .flash { animation: flash 1.6s ease-out; border-radius: 8px; }
   @keyframes flash { from { background: var(--accent-bg); box-shadow: 0 0 0 6px var(--accent-bg); }

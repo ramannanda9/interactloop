@@ -312,3 +312,67 @@ def test_search_puts_named_ideas_first_and_skips_deleted_conversations(db) -> No
     ]
     store.delete("b", now=10.0)
     assert [f["concept"] for f in asyncio.run(mem.search("simple interest"))] == ["compounding"]
+
+
+def test_an_idea_has_a_trail_of_every_place_it_came_up(db) -> None:
+    from fastapi.testclient import TestClient
+
+    from interactloop.app.server import create_app
+
+    store = ThreadStore(db)
+    ticks = iter(range(1_765_000_000, 1_765_000_100))
+    clock = lambda: float(next(ticks))
+    mem = Memory(db, embedder=FakeEmbedder(), clock=clock)
+    with_concepts = {**STEPS, "concepts": CONCEPTS}
+    items = [
+        {"label": "Compound interest", "detail": "Interest earns interest."},
+        {"label": "Time", "detail": "More years, more growth."},
+    ]
+    first = {"view": {"type": "steps", "items": items}, "concepts": CONCEPTS}
+    llm = StreamingLLM(
+        reply("Interest on interest.", first),
+        reply("It doubles faster.", {"concepts": CONCEPTS}),
+        reply("Rates compound too.", with_concepts),
+    )
+    convo = Conversation(store, HarnessResponder(llm), clock=clock, memory=mem)
+    collect(convo, run_input(thread="a", message="What is compound interest?"))
+    item = "/turns/0/view/items/0"
+    collect(
+        convo,
+        run_input(
+            thread="a",
+            message="",
+            action="deeper",
+            path=item,
+            question="Why does it speed up?",
+            opened=[item],
+        ),
+    )
+    collect(convo, run_input(thread="b", message="How do loans grow?"))
+
+    # Every answer says when it was asked.
+    a = store.get("a")
+    assert isinstance(a["turns"][0]["at"], int)
+    assert isinstance(a["turns"][0]["view"]["items"][0]["more"][0]["at"], int)
+
+    client = TestClient(create_app(convo, "fake:model"), base_url="http://127.0.0.1")
+    [hit] = client.get("/api/memory/search", params={"q": "interest"}).json()[:1]
+    trail = client.get(f"/api/memory/{hit['id']}/trail").json()
+    assert trail["concept"] == "compound interest"
+    steps = [(s["thread"], s["path"], s["kinds"], s["asked"], s["under"]) for s in trail["steps"]]
+    assert steps == [
+        ("a", "/turns/0", ["asked"], "What is compound interest?", ""),
+        ("a", item, ["opened"], "Compound interest", ""),
+        ("a", f"{item}/more/0", ["deeper"], "Why does it speed up?", "Compound interest"),
+        ("b", "/turns/0", ["asked"], "How do loans grow?", ""),
+    ]
+    assert [s["start"] for s in trail["steps"]] == ["What is compound interest?"] * 3 + [
+        "How do loans grow?"
+    ]
+    assert [s["at"] for s in trail["steps"]] == sorted(s["at"] for s in trail["steps"])
+
+    store.delete("b", now=clock())  # a deleted conversation leaves the trail at once
+    assert [s["thread"] for s in client.get(f"/api/memory/{hit['id']}/trail").json()["steps"]] == [
+        "a"
+    ] * 3
+    assert client.get("/api/memory/nope/trail").status_code == 404

@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from interactloop.conversation import Conversation
+from interactloop.conversation import Conversation, describe_place
 from interactloop.files import FileError
 
 log = logging.getLogger(__name__)
@@ -138,6 +138,18 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
         except Exception as exc:  # noqa: BLE001 — the embedder failing leaves title search
             log.warning("memory search failed: %r", exc)
             return []
+
+    @app.get("/api/memory/{concept_id}/trail")
+    async def trail(concept_id: str) -> dict:
+        """Where one idea came up over time, each place with what was asked there."""
+        found = convo.memory.trail(concept_id) if convo.memory is not None else None
+        if found is None:
+            raise HTTPException(404, "nothing remembered by that id")
+        states: dict[str, dict] = {}
+        for step in found["steps"]:
+            state = states.setdefault(step["thread"], convo.store.get(step["thread"]))
+            step.update(describe_place(state, step["path"]))
+        return found
 
     @app.delete("/api/memory/{concept_id}")
     async def forget(concept_id: str) -> dict:

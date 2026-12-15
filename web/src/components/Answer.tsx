@@ -185,6 +185,16 @@ function BuildsOn({ places }: { places: NonNullable<AnswerT["builds_on"]> }) {
                 {p.title} · {day(p.last)}
               </span>
             </button>
+            {p.id && !gone && loop.memory && (
+              <button
+                className="idea-trail"
+                aria-label={`Where “${p.concept}” came up over time`}
+                title="Where it came up over time"
+                onClick={() => loop.showExplore({ kind: "trail", id: p.id!, concept: p.concept })}
+              >
+                ⋯
+              </button>
+            )}
             {p.id && !gone && (
               <button
                 className="idea-forget"

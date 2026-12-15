@@ -257,6 +257,37 @@ class Memory:
             k["places"] = list(k["places"].values())
         return list(out.values())
 
+    def trail(self, concept_id: str) -> dict[str, Any] | None:
+        """Every place an idea came up, oldest first, across conversations that still
+        exist: one step per place (an answer or item), with each kind of thing that
+        happened there (explained, opened, went deeper). None for an unknown idea."""
+        row = self._db.execute(
+            "SELECT name, summary FROM memory_concepts WHERE id = ?", (concept_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        rows = self._db.execute(
+            "SELECT e.ts, e.kind, e.path, t.id, t.title FROM memory_events e"
+            " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
+            " WHERE e.concept_id = ? ORDER BY e.ts, e.seq",
+            (concept_id,),
+        ).fetchall()
+        steps: dict[tuple[str, str], dict[str, Any]] = {}
+        for ts, kind, path, tid, title in rows:
+            step = steps.setdefault(
+                (tid, path),
+                {"thread": tid, "title": title, "path": path, "at": ts, "last": ts, "kinds": []},
+            )
+            step["last"] = ts
+            if kind not in step["kinds"]:
+                step["kinds"].append(kind)
+        return {
+            "id": concept_id,
+            "concept": row[0],
+            "summary": row[1],
+            "steps": sorted(steps.values(), key=lambda s: s["at"]),
+        }
+
     def forget(self, concept_id: str) -> bool:
         """Forget one idea everywhere: its events, its name and its aliases."""
         with self._db:
