@@ -54,7 +54,14 @@
     border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; }
   .fixnote { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
   .answer-code { margin-top: 2px; }
-  .code .line { display: block; }
+  .code .line { display: block; min-height: 1lh; } /* an empty line still takes a line */
+  /* Syntax colors: each token carries both themes' values (lib/highlight.ts) */
+  .code .tok { color: var(--shiki-light); font-style: var(--shiki-light-font-style);
+    font-weight: var(--shiki-light-font-weight); text-decoration: var(--shiki-light-text-decoration); }
+  @media (prefers-color-scheme: dark) {
+    .code .tok { color: var(--shiki-dark); font-style: var(--shiki-dark-font-style);
+      font-weight: var(--shiki-dark-font-weight); text-decoration: var(--shiki-dark-text-decoration); }
+  }
   .code .line.changed { background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent);
     margin: 0 -14px; padding: 0 14px; }
   .caret::after { content: ""; display: inline-block; width: 8px; height: 1em; margin-left: 2px;
