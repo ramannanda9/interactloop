@@ -419,3 +419,37 @@ def test_the_map_links_conversations_through_their_ideas(db) -> None:
     store.restore("b", now=1_765_000_401.0)
     assert client.delete(f"/api/memory/{got['links'][0]['id']}").json() == {"ok": True}
     assert client.get("/api/explored").json()["links"] == []  # forgotten: no links at all
+
+
+def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
+    from fastapi.testclient import TestClient
+
+    from interactloop.app.server import create_app
+
+    store = ThreadStore(db)
+    ticks = iter(range(1_765_000_000, 1_765_000_100))
+    mem = Memory(db, clock=lambda: float(next(ticks)))  # no embedder: names only
+    for tid, ask in (("a", "Savings"), ("b", "Loans"), ("c", "Vaccines")):
+        store.put(tid, {"turns": [{"id": tid, "ask": ask, "say": ""}], "opened": []}, now=1.0)
+    asyncio.run(mem.record("a", "/turns/0", "asked", [{"name": "compound interest"}]))
+    asyncio.run(mem.record("c", "/turns/0", "asked", [{"name": "antigen"}]))
+    asyncio.run(
+        mem.record("b", "/turns/0", "asked", [{"name": "simple interest"}, {"name": "APR"}])
+    )
+    asyncio.run(mem.record("a", "/turns/0", "deeper", [{"name": "simple interest"}]))
+
+    client = TestClient(
+        create_app(Conversation(store, None, memory=mem)), base_url="http://127.0.0.1"
+    )
+    got = client.get("/api/memory/topic", params={"q": "INTEREST"}).json()
+    assert sorted(i["concept"] for i in got["ideas"]) == ["compound interest", "simple interest"]
+    steps = [
+        (s["thread"], s["asked"], s["kinds"], sorted(i["concept"] for i in s["ideas"]))
+        for s in got["steps"]
+    ]
+    assert steps == [  # one step per place, every matching idea named on it
+        ("a", "Savings", ["asked", "deeper"], ["compound interest", "simple interest"]),
+        ("b", "Loans", ["asked"], ["simple interest"]),  # APR doesn't match the search
+    ]
+    assert client.get("/api/memory/topic", params={"q": " "}).json()["steps"] == []
+    assert client.get("/api/memory/topic", params={"q": "zebra"}).json()["steps"] == []

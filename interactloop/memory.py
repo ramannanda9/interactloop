@@ -196,6 +196,15 @@ class Memory:
         """Where ideas matching `text` came up, for finding a conversation again: ideas
         whose name contains it first, then ideas close in meaning. One hit per idea and
         conversation, newest first within an idea."""
+        return [
+            {"id": k["id"], "concept": k["name"], **place}
+            for k in await self.matching(text)
+            for place in k["places"][::-1]
+        ]
+
+    async def matching(self, text: str) -> list[dict[str, Any]]:
+        """Ideas a search means: those whose name contains it (latest first), then those
+        close in meaning."""
         known = self.known()
         q = normalize(text)
         if not q:
@@ -204,11 +213,7 @@ class Memory:
         named.sort(key=lambda k: -k["last"])
         seen = {k["id"] for k in named}
         near = [k for k in await self._related(text, known) if k["id"] not in seen]
-        return [
-            {"id": k["id"], "concept": k["name"], **place}
-            for k in (named + near)[:MAX_FOUND]
-            for place in k["places"][::-1]
-        ]
+        return (named + near)[:MAX_FOUND]
 
     async def _related(self, text: str, known: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Concepts bearing on `text`, closest first: by meaning with an embedder,
@@ -266,27 +271,47 @@ class Memory:
         ).fetchone()
         if row is None:
             return None
-        rows = self._db.execute(
-            "SELECT e.ts, e.kind, e.path, t.id, t.title FROM memory_events e"
-            " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
-            " WHERE e.concept_id = ? ORDER BY e.ts, e.seq",
-            (concept_id,),
-        ).fetchall()
-        steps: dict[tuple[str, str], dict[str, Any]] = {}
-        for ts, kind, path, tid, title in rows:
-            step = steps.setdefault(
-                (tid, path),
-                {"thread": tid, "title": title, "path": path, "at": ts, "last": ts, "kinds": []},
-            )
-            step["last"] = ts
-            if kind not in step["kinds"]:
-                step["kinds"].append(kind)
         return {
             "id": concept_id,
             "concept": row[0],
             "summary": row[1],
-            "steps": sorted(steps.values(), key=lambda s: s["at"]),
+            "steps": self.steps([concept_id]),
         }
+
+    def steps(self, concept_ids: list[str]) -> list[dict[str, Any]]:
+        """Each place (an answer or item) where any of these ideas came up, oldest first,
+        in conversations that still exist: what happened there (`kinds`) and which of the
+        ideas (`ideas`: id and name)."""
+        if not concept_ids:
+            return []
+        marks = ",".join("?" * len(concept_ids))
+        rows = self._db.execute(
+            "SELECT e.ts, e.kind, e.path, t.id, t.title, c.id, c.name FROM memory_events e"
+            " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
+            " JOIN memory_concepts c ON c.id = e.concept_id"
+            f" WHERE e.concept_id IN ({marks}) ORDER BY e.ts, e.seq",
+            concept_ids,
+        ).fetchall()
+        steps: dict[tuple[str, str], dict[str, Any]] = {}
+        for ts, kind, path, tid, title, cid, name in rows:
+            step = steps.setdefault(
+                (tid, path),
+                {
+                    "thread": tid,
+                    "title": title,
+                    "path": path,
+                    "at": ts,
+                    "last": ts,
+                    "kinds": [],
+                    "ideas": [],
+                },
+            )
+            step["last"] = ts
+            if kind not in step["kinds"]:
+                step["kinds"].append(kind)
+            if all(i["id"] != cid for i in step["ideas"]):
+                step["ideas"].append({"id": cid, "concept": name})
+        return sorted(steps.values(), key=lambda s: s["at"])
 
     def shared(self) -> list[dict[str, Any]]:
         """Ideas that came up in more than one conversation: each conversation's first

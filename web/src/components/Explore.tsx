@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { arcs, countQuestions, questionTree, type MapNode } from "../lib/explore";
 import { useLoop } from "../loop";
-import type { Explored, ThreadState, Trail, TrailStep } from "../types";
+import type { Explored, ThreadState, Topic, Trail, TrailStep } from "../types";
 import { day } from "./Answer";
 
 const WIDE = "(min-width: 900px)";
@@ -11,6 +11,8 @@ const WIDE = "(min-width: 900px)";
 export function ExplorePanel() {
   const loop = useLoop();
   const e = loop.explore;
+  const q = useDebounced(loop.search.trim(), 250);
+  const topic = e?.kind === "map" && loop.memory && q.length >= 2;
   useEffect(() => {
     if (!e) return;
     const onKey = (ev: KeyboardEvent) => ev.key === "Escape" && loop.showExplore(null);
@@ -21,19 +23,28 @@ export function ExplorePanel() {
   // Narrow screens: the panel covers the thread, so going somewhere closes it.
   const leave = () => !matchMedia(WIDE).matches && loop.showExplore(null);
   return (
-    <aside className="explore" aria-label={e.kind === "map" ? "What you've explored" : `Trail of ${e.concept}`}>
+    <aside
+      className="explore"
+      aria-label={topic ? `${q} over time` : e.kind === "map" ? "What you've explored" : `Trail of ${e.concept}`}
+    >
       <div className="explore-head">
         {e.kind === "trail" && (
           <button className="act back" aria-label="Back to the map" title="Back to the map" onClick={() => loop.showExplore({ kind: "map" })}>
             ‹
           </button>
         )}
-        <h2>{e.kind === "map" ? "What you've explored" : e.concept}</h2>
+        <h2>{topic ? `“${q}” over time` : e.kind === "map" ? "What you've explored" : e.concept}</h2>
         <button className="act" aria-label="Close" title="Close (Esc)" onClick={() => loop.showExplore(null)}>
           ×
         </button>
       </div>
-      {e.kind === "map" ? <AllConversations onGo={leave} /> : <IdeaTrail key={e.id} id={e.id} onGo={leave} />}
+      {topic ? (
+        <TopicTimeline key={q} q={q} onGo={leave} />
+      ) : e.kind === "map" ? (
+        <AllConversations onGo={leave} />
+      ) : (
+        <IdeaTrail key={e.id} id={e.id} onGo={leave} />
+      )}
     </aside>
   );
 }
@@ -243,6 +254,59 @@ function MapItem({ n, thread, onGo }: { n: MapNode; thread: string; onGo: () => 
   );
 }
 
+/** `value`, once it has stopped changing for `ms`. */
+function useDebounced<T>(value: T, ms: number): T {
+  const [v, setV] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setV(value), ms);
+    return () => clearTimeout(t);
+  }, [value, ms]);
+  return v;
+}
+
+/** Every place any idea matching the sidebar's search came up, across conversations,
+ * oldest first: how a topic was explored over time. */
+function TopicTimeline({ q, onGo }: { q: string; onGo: () => void }) {
+  const loop = useLoop();
+  const [topic, setTopic] = useState<Topic | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const ctl = new AbortController();
+    fetch(`/api/memory/topic?q=${encodeURIComponent(q)}`, { signal: ctl.signal })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Error ${r.status}`))))
+      .then(setTopic)
+      .catch((e: Error) => e.name !== "AbortError" && setError(e.message));
+    return () => ctl.abort();
+  }, [q, loop.threads]);
+  if (error) return <p className="explore-none">{error}</p>;
+  if (!topic) return <p className="explore-none">Loading…</p>;
+  if (!topic.steps.length)
+    return <p className="explore-none">No remembered idea matches “{q}”. Clear the search to see everything.</p>;
+  const threads = new Set(topic.steps.map((s) => s.thread)).size;
+  return (
+    <>
+      <p className="explore-sub">
+        {topic.ideas.length} {topic.ideas.length === 1 ? "idea" : "ideas"}, {topic.steps.length}{" "}
+        {topic.steps.length === 1 ? "place" : "places"}
+        {threads > 1 && ` in ${threads} conversations`}, from {day(topic.steps[0].at)}. Clear the search to see
+        everything.
+      </p>
+      <ol className="trail">
+        {topic.steps.map((s, i) => (
+          <TrailItem
+            key={`${s.thread}${s.path}`}
+            s={s}
+            ideas={topic.ideas.length > 1 ? s.ideas : undefined}
+            newThread={i === 0 || topic.steps[i - 1].thread !== s.thread}
+            onGo={onGo}
+            disabled={loop.busy}
+          />
+        ))}
+      </ol>
+    </>
+  );
+}
+
 const KIND: Record<string, string> = {
   asked: "explained",
   explain: "explained a passage",
@@ -282,7 +346,19 @@ function IdeaTrail({ id, onGo }: { id: string; onGo: () => void }) {
   );
 }
 
-function TrailItem({ s, newThread, onGo, disabled }: { s: TrailStep; newThread: boolean; onGo: () => void; disabled: boolean }) {
+function TrailItem({
+  s,
+  ideas,
+  newThread,
+  onGo,
+  disabled,
+}: {
+  s: TrailStep;
+  ideas?: { id: string; concept: string }[];
+  newThread: boolean;
+  onGo: () => void;
+  disabled: boolean;
+}) {
   const loop = useLoop();
   const grewFrom = s.start && s.start !== s.asked ? s.start : "";
   // A bare "go deeper" asked nothing in words: name the item it went into.
@@ -304,6 +380,20 @@ function TrailItem({ s, newThread, onGo, disabled }: { s: TrailStep; newThread: 
           </span>
         )}
       </button>
+      {!!ideas?.length && (
+        <div className="step-ideas">
+          {ideas.map((i) => (
+            <button
+              key={i.id}
+              className="link-idea"
+              title="Where this idea came up over time"
+              onClick={() => loop.showExplore({ kind: "trail", id: i.id, concept: i.concept })}
+            >
+              {i.concept}
+            </button>
+          ))}
+        </div>
+      )}
     </li>
   );
 }

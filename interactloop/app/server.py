@@ -145,16 +145,38 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
         """Every conversation, oldest first, and how they connect through shared ideas."""
         return explored(convo.store, convo.memory, clock())
 
+    def described(steps: list[dict]) -> list[dict]:
+        """Each step with what was asked at its place (conversation.describe_place)."""
+        states: dict[str, dict] = {}
+        for step in steps:
+            state = states.setdefault(step["thread"], convo.store.get(step["thread"]))
+            step.update(describe_place(state, step["path"]))
+        return steps
+
+    @app.get("/api/memory/topic")
+    async def topic(q: str = "") -> dict:
+        """Every place any idea matching `q` came up, oldest first: a topic over time."""
+        if convo.memory is None or not q.strip():
+            return {"query": q, "ideas": [], "steps": []}
+        try:
+            ideas = await convo.memory.matching(q[:200])
+        except Exception as exc:  # noqa: BLE001 — the embedder failing leaves name matches
+            log.warning("topic search failed: %r", exc)
+            ideas = [k for k in convo.memory.known() if q.strip().lower() in k["name"].lower()]
+        steps = convo.memory.steps([k["id"] for k in ideas])
+        return {
+            "query": q,
+            "ideas": [{"id": k["id"], "concept": k["name"]} for k in ideas],
+            "steps": described(steps),
+        }
+
     @app.get("/api/memory/{concept_id}/trail")
     async def trail(concept_id: str) -> dict:
         """Where one idea came up over time, each place with what was asked there."""
         found = convo.memory.trail(concept_id) if convo.memory is not None else None
         if found is None:
             raise HTTPException(404, "nothing remembered by that id")
-        states: dict[str, dict] = {}
-        for step in found["steps"]:
-            state = states.setdefault(step["thread"], convo.store.get(step["thread"]))
-            step.update(describe_place(state, step["path"]))
+        described(found["steps"])
         return found
 
     @app.delete("/api/memory/{concept_id}")

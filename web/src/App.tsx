@@ -118,7 +118,8 @@ function MapButton() {
 function Sidebar({ onPick }: { onPick: () => void }) {
   const loop = useLoop();
   const [editing, setEditing] = useState<string | null>(null);
-  const [query, setQuery] = useState("");
+  const query = loop.search;
+  const setQuery = loop.setSearch;
   const found = useFound(query, loop.memory);
   const searching = !!query.trim();
   const rows = matchThreads(loop.threads, query, found);
@@ -137,6 +138,15 @@ function Sidebar({ onPick }: { onPick: () => void }) {
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => e.key === "Escape" && setQuery("")}
         />
+      )}
+      {searching && !!found.length && (
+        <button
+          className="topic-open"
+          onClick={() => (loop.showExplore({ kind: "map" }), onPick())}
+          title="Every place it came up, across conversations"
+        >
+          See “{query.trim()}” over time
+        </button>
       )}
       <ul>
         {!loop.threads.length && <li className="none">No conversations yet.</li>}

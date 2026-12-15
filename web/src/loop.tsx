@@ -64,6 +64,9 @@ export interface Loop {
   /** The side panel showing what was explored, if open. */
   explore: Explore | null;
   showExplore(e: Explore | null): void;
+  /** The sidebar's search: with the map open, it shows that topic over time. */
+  search: string;
+  setSearch(q: string): void;
 
   isFolded(turnId: string): boolean;
   toggleFold(turnId: string): void;
@@ -128,6 +131,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
   const [deleted, setDeleted] = useState<(ThreadInfo & { wasOpen: boolean }) | null>(null);
   const [forgotten, setForgotten] = useState<Set<string>>(new Set());
   const [explore, setExplore] = useState<Explore | null>(null);
+  const [search, setSearch] = useState("");
   const focus = useRef<Place | null>(null); // where to scroll once its thread has loaded
   const openedSinceRun = useRef(new Set<string>());
   const runs = useRef(0); // a thread load that lands after a run started must not undo it
@@ -337,6 +341,8 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
     },
     explore,
     showExplore: setExplore,
+    search,
+    setSearch,
 
     isFolded: (id) => folded.has(id),
     toggleFold: (id) =>

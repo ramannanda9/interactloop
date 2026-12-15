@@ -144,6 +144,16 @@ export type TrailStep = Place & {
   start: string;
 };
 
+/** A place on a topic's timeline: which of the matching ideas came up there. */
+export type TopicStep = TrailStep & { ideas: { id: string; concept: string }[] };
+
+/** Every place any idea matching a search came up, from /api/memory/topic. */
+export interface Topic {
+  query: string;
+  ideas: { id: string; concept: string }[];
+  steps: TopicStep[];
+}
+
 export interface Trail {
   id: string;
   concept: string;

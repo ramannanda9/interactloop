@@ -312,8 +312,10 @@
     .explore { position: absolute; inset: 0 0 0 auto; width: min(100%, 420px); z-index: 6;
       box-shadow: var(--shadow); }
   }
-  .explore-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 4px 16px;
-    position: sticky; top: 0; background: var(--surface); }
+  /* Above the map's dots and lines, which are positioned too, so nothing scrolls over it */
+  .explore-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 8px 16px;
+    position: sticky; top: 0; z-index: 2; background: var(--surface); border-bottom: 1px solid var(--line);
+    margin-bottom: 8px; }
   .explore-head h2 { flex: 1; margin: 0; font-size: 15px; }
   .explore-head .act { width: 28px; height: 28px; border-radius: 7px; color: var(--muted); }
   .explore-head .act:hover { background: var(--soft); color: var(--ink); }
@@ -358,6 +360,10 @@
     text-decoration-color: var(--line); text-underline-offset: 2px; }
   .link-idea:hover, .link-from:hover:not(:disabled) { color: var(--accent); text-decoration-color: currentColor; }
   .convmap .qtree { padding: 0 0 0 18px !important; }
+  .step-ideas { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: -2px 0 4px 8px; }
+  .sidebar .topic-open { margin: -4px 10px 8px; padding: 6px 10px; border-radius: 8px; text-align: left;
+    font-size: 13px; color: var(--accent); background: var(--accent-bg); }
+  .sidebar .topic-open:hover { filter: brightness(.97); }
   /* Where a link landed: a brief highlight */
   .flash { animation: flash 1.6s ease-out; border-radius: 8px; }
   @keyframes flash { from { background: var(--accent-bg); box-shadow: 0 0 0 6px var(--accent-bg); }

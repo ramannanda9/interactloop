@@ -914,3 +914,41 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
             "() => document.querySelector('.sidebar li.on .open')?.textContent"
             " === 'What is compound interest?'"
         )
+
+        # A search is a topic: every place a matching idea came up, across conversations.
+        pg.fill(".sidebar .search", "interest")
+        pg.get_by_role("button", name="See “interest” over time").click()
+        panel = pg.locator("aside.explore")
+        pg.wait_for_function(
+            "() => document.querySelector('aside.explore h2')?.textContent === '“interest” over time'"
+        )
+        panel.locator(".trail li").nth(4).wait_for()
+        assert "1 idea, 5 places in 3 conversations" in panel.inner_text()
+        assert panel.locator(".step-ideas").count() == 0  # one idea: not repeated on each step
+        pg.fill(".sidebar .search", "")  # cleared: the whole map again
+        pg.wait_for_function(
+            "() => document.querySelector('aside.explore h2')?.textContent === 'What you\\'ve explored'"
+        )
+
+        # Scrolled, nothing passes over the panel's title: the map's rows and dots are
+        # positioned, and used to paint over it.
+        pg.set_viewport_size({"width": 1100, "height": 420})
+        for li in pg.locator(".convmap > ol > li").all():
+            if li.locator(".conv-toggle").get_attribute("aria-expanded") == "false":
+                li.locator(".conv-toggle").click()
+        assert panel.evaluate("el => el.scrollHeight > el.clientHeight + 100")
+        for y in range(20, 200, 15):
+            panel.evaluate(f"el => el.scrollTo(0, {y})")
+            covered = panel.evaluate(
+                """el => {
+                    const head = el.querySelector('.explore-head');
+                    const r = head.getBoundingClientRect();
+                    const out = [];
+                    for (let x = r.left + 2; x < r.right - 2; x += 6) {
+                        const hit = document.elementFromPoint(x, r.top + r.height / 2);
+                        if (!head.contains(hit)) out.push(hit && hit.className);
+                    }
+                    return out;
+                }"""
+            )
+            assert covered == [], (y, covered)
