@@ -980,10 +980,21 @@ def recall_server(tmp_path_factory):
 
 def test_a_recalled_conversation_opens_where_it_was_said(recall_server) -> None:
     for pg in _browse(recall_server[0]):
+        hello = pg.locator(".hello .chipbtn.back")
+        assert hello.count() == 0  # nothing earlier to look back at yet
         ask(pg, "What is compound interest?")
         pg.click(".sidebar .newbtn")
         pg.wait_for_selector(".hello")
-        ask(pg, "What did we say about compound interest?")
+        assert hello.inner_text() == "What did we talk about recently?"
+
+        # The map's idea asks what was said about it, here; the answer looks back.
+        pg.get_by_role("button", name="Map").click()
+        pg.locator("aside.explore .idea-row").first.click()
+        pg.get_by_role("button", name="Ask what we said about “compound interest”").click()
+        done(pg)
+        assert pg.locator(".turn-wrap .ask").first.inner_text() == (
+            "What did we say about compound interest?"
+        )
         source = pg.locator(".sources a.earlier")
         assert source.locator(".host").inner_text().startswith("What is compound interest? · ")
         pg.locator(".say a.cite").click()  # [1] in the text opens it, in the app
