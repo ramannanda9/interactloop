@@ -620,6 +620,24 @@ def test_the_ideas_overview_is_topics_newest_first(db) -> None:
     assert (money["places"], money["conversations"], money["explored"]) == (4, 2, True)
     assert [(i["places"], i["conversations"]) for i in money["ideas"]] == [(3, 2), (1, 1), (1, 1)]
     assert money["ideas"][0]["summary"] == "interest on interest"
+    # A topic opens where its ideas were explored: by their ids, not by words.
+    ids = [i["id"] for i in money["ideas"]]
+    topic = client.get("/api/memory/topic", params={"ids": ",".join(ids)}).json()
+    assert sorted(i["concept"] for i in topic["ideas"]) == [
+        "APR",
+        "compound interest",
+        "rule of 72",
+    ]
+    assert topic["query"] == ""
+    assert [
+        (s["thread"], s["path"], [i["concept"] for i in s["ideas"]]) for s in topic["steps"]
+    ] == [
+        ("b", "/turns/1", ["rule of 72"]),  # newest first
+        ("b", "/turns/0", ["compound interest"]),
+        ("a", "/turns/0/view/items/0/more/0", ["compound interest"]),
+        ("a", "/turns/0", ["compound interest", "APR"]),
+    ]
+    assert client.get("/api/memory/topic", params={"ids": ","}).json()["steps"] == []
     store.delete("b", now=2.0)  # a deleted conversation no longer counts
     money = client.get("/api/memory/ideas").json()[1]
     assert [i["concept"] for i in money["ideas"]] == ["compound interest", "APR"]

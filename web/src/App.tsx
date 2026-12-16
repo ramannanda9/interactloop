@@ -97,17 +97,19 @@ function Header({ side, onSide }: { side: boolean; onSide: () => void }) {
   );
 }
 
-/** Opens (or closes) the ideas explored across conversations: none without the memory. */
+/** Opens (or closes) the map: of this conversation's questions when it has some, else of
+ * the ideas explored across conversations (only with the memory). */
 function MapButton() {
   const loop = useLoop();
-  const on = loop.explore?.kind === "map";
-  if (!loop.memory || (!loop.state.turns.length && !loop.threads.length)) return null;
+  const on = loop.explore !== null;
+  const here = loop.state.turns.length > 0;
+  if (!here && !(loop.memory && loop.threads.length)) return null;
   return (
     <button
       className={`hbtn${on ? " on" : ""}`}
       aria-pressed={on}
-      title="What you've explored, across conversations"
-      onClick={() => loop.showExplore(on ? null : { kind: "map" })}
+      title="What you've explored"
+      onClick={() => loop.showExplore(on ? null : { kind: here ? "conversation" : "map" })}
     >
       Map
     </button>

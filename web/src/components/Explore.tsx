@@ -1,18 +1,20 @@
 import { useEffect, useState } from "react";
-import { marker } from "../lib/explore";
+import { countQuestions, marker, questionTree, type MapNode } from "../lib/explore";
 import { useLoop } from "../loop";
-import type { IdeaRow, IdeaTopic, Topic, TopicStep, Trail, TrailStep } from "../types";
+import type { Explore, IdeaRow, IdeaTopic, Topic, TopicStep, Trail, TrailStep } from "../types";
 import { day } from "./Answer";
 
 const WIDE = "(min-width: 900px)";
 
-/** The side panel: the ideas explored across conversations, in topics; where one idea
- * came up over time; or, with a search, where a topic did. Each entry opens its place. */
+/** The side panel: what this conversation explored (its questions and the questions
+ * asked inside its answers); the ideas explored across conversations, in topics; where a
+ * topic's ideas or one idea were explored over time; or, with a search, where the search
+ * was. Each entry opens its place. */
 export function ExplorePanel() {
   const loop = useLoop();
   const e = loop.explore;
   const q = useDebounced(loop.search.trim(), 250);
-  const topic = e?.kind === "map" && loop.memory && q.length >= 2;
+  const search = e?.kind === "map" && loop.memory && q.length >= 2;
   useEffect(() => {
     if (!e) return;
     const onKey = (ev: KeyboardEvent) => ev.key === "Escape" && loop.showExplore(null);
@@ -22,26 +24,53 @@ export function ExplorePanel() {
   if (!e) return null;
   // Narrow screens: the panel covers the thread, so going somewhere closes it.
   const leave = () => !matchMedia(WIDE).matches && loop.showExplore(null);
+  const title = search
+    ? `“${q}” over time`
+    : e.kind === "conversation"
+      ? "This conversation"
+      : e.kind === "map"
+        ? "What you've explored"
+        : e.kind === "topic"
+          ? e.name
+          : e.concept;
+  const back: Explore | null = e.kind === "trail" ? (e.back ?? { kind: "map" }) : e.kind === "topic" ? { kind: "map" } : null;
+  // Both scopes, when there is a conversation to map and a memory to span the others.
+  const scopes = !search && (e.kind === "conversation" || e.kind === "map") && loop.memory && loop.state.turns.length > 0;
   return (
-    <aside
-      className="explore"
-      aria-label={topic ? `${q} over time` : e.kind === "map" ? "What you've explored" : `Trail of ${e.concept}`}
-    >
+    <aside className="explore" aria-label={e.kind === "trail" && !search ? `Trail of ${e.concept}` : title}>
       <div className="explore-head">
-        {e.kind === "trail" && (
-          <button className="act back" aria-label="Back to the map" title="Back to the map" onClick={() => loop.showExplore({ kind: "map" })}>
+        {back && (
+          <button className="act back" aria-label="Back" title="Back" onClick={() => loop.showExplore(back)}>
             ‹
           </button>
         )}
-        <h2>{topic ? `“${q}” over time` : e.kind === "map" ? "What you've explored" : e.concept}</h2>
+        <h2>{title}</h2>
         <button className="act" aria-label="Close" title="Close (Esc)" onClick={() => loop.showExplore(null)}>
           ×
         </button>
       </div>
-      {topic ? (
+      {scopes && (
+        <div className="scopes" role="group" aria-label="Map of">
+          {(
+            [
+              ["conversation", "This conversation"],
+              ["map", "All ideas"],
+            ] as const
+          ).map(([kind, label]) => (
+            <button key={kind} aria-pressed={e.kind === kind} onClick={() => loop.showExplore({ kind })}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {search ? (
         <TopicTimeline key={q} q={q} onGo={leave} />
+      ) : e.kind === "conversation" ? (
+        <QuestionMap onGo={leave} />
       ) : e.kind === "map" ? (
         <IdeasOverview />
+      ) : e.kind === "topic" ? (
+        <TopicTimeline key={e.ids.join()} ids={e.ids} onGo={leave} />
       ) : (
         <IdeaTrail key={e.id} id={e.id} onGo={leave} />
       )}
@@ -49,14 +78,65 @@ export function ExplorePanel() {
   );
 }
 
-/** Every idea remembered, in topics (ideas close in meaning, grouped on this machine),
- * newest first. A topic unfolds into its ideas; an idea opens its trail. Ideas close to
- * no other are listed after the topics. */
+/** The open conversation's questions, and under each the questions asked about items in
+ * its answer, however deep. From the conversation alone: no memory needed. */
+function QuestionMap({ onGo }: { onGo: () => void }) {
+  const loop = useLoop();
+  const tree = questionTree(loop.state);
+  if (!tree.length) return <p className="explore-none">Nothing asked here yet.</p>;
+  const deeper = countQuestions(tree) - tree.length;
+  return (
+    <>
+      <p className="explore-sub">
+        {tree.length} {tree.length === 1 ? "question" : "questions"}
+        {deeper > 0 && `, ${deeper} more about parts of the answers`}
+      </p>
+      <ol className="qtree">
+        {tree.map((n) => (
+          <MapItem key={n.path} n={n} onGo={onGo} />
+        ))}
+      </ol>
+    </>
+  );
+}
+
+function MapItem({ n, onGo }: { n: MapNode; onGo: () => void }) {
+  const loop = useLoop();
+  const about = n.under && n.under !== n.ask ? n.under : "";
+  return (
+    <li>
+      <button
+        className="qnode"
+        disabled={loop.busy}
+        onClick={() => (loop.goTo({ thread: loop.threadId, title: "", path: n.path, last: n.at ?? 0 }), onGo())}
+      >
+        <span className="q">{n.under && !about ? `Deeper into ${n.under}` : n.ask}</span>
+        {(about || n.at) && (
+          <span className="meta">
+            {about && <>about {about}</>}
+            {about && n.at && " · "}
+            {n.at && when(n.at)}
+          </span>
+        )}
+      </button>
+      {!!n.children.length && (
+        <ol>
+          {n.children.map((c) => (
+            <MapItem key={c.path} n={c} onGo={onGo} />
+          ))}
+        </ol>
+      )}
+    </li>
+  );
+}
+
+/** Every idea remembered, in topics (the subject answers put them under, or ideas close
+ * in meaning, grouped on this machine), newest first. A topic opens where its ideas were
+ * explored, over time; an idea opens its trail. Ideas in no topic are listed after. */
 function IdeasOverview() {
   const loop = useLoop();
   const [topics, setTopics] = useState<IdeaTopic[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [open, setOpen] = useState<Set<string>>(new Set());
   useEffect(() => {
     const ctl = new AbortController();
     fetch("/api/memory/ideas", { signal: ctl.signal })
@@ -71,12 +151,6 @@ function IdeasOverview() {
   const grouped = topics.filter((t) => t.ideas.length > 1);
   const alone = topics.filter((t) => t.ideas.length === 1).map((t) => t.ideas[0]);
   const count = topics.reduce((n, t) => n + t.ideas.length, 0);
-  const toggle = (name: string) =>
-    setOpen((o) => {
-      const next = new Set(o);
-      if (!next.delete(name)) next.add(name);
-      return next;
-    });
   return (
     <>
       <p className="explore-sub">
@@ -87,28 +161,27 @@ function IdeasOverview() {
       {!!grouped.length && (
         <ul className="topics">
           {grouped.map((t) => {
-            const key = t.ideas[0].id;
-            const isOpen = open.has(key);
             const others = t.ideas.map((i) => i.concept).filter((n) => n !== t.name);
             return (
-              <li key={key} className={isOpen ? "open" : undefined}>
-                <button className="topic-row" aria-expanded={isOpen} onClick={() => toggle(key)}>
+              <li key={t.ideas[0].id}>
+                <button
+                  className="topic-row"
+                  title="Where this topic was explored, over time"
+                  onClick={() => loop.showExplore({ kind: "topic", name: t.name, ids: t.ideas.map((i) => i.id) })}
+                >
                   <span className="topic-name">
-                    <span className="chev">{isOpen ? "▾" : "▸"}</span>
                     {t.name}
+                    <span className="chev">›</span>
                   </span>
                   <span className="meta">
                     {t.ideas.length} ideas · {t.places} {t.places === 1 ? "place" : "places"}
                     {t.conversations > 1 && <> · {t.conversations} conversations</>} · {when(t.last)}
                   </span>
-                  {!isOpen && (
-                    <span className="topic-also">
-                      {others.slice(0, 4).join(" · ")}
-                      {others.length > 4 && ` · +${others.length - 4} more`}
-                    </span>
-                  )}
+                  <span className="topic-also">
+                    {others.slice(0, 4).join(" · ")}
+                    {others.length > 4 && ` · +${others.length - 4} more`}
+                  </span>
                 </button>
-                {isOpen && <IdeaList ideas={t.ideas} />}
               </li>
             );
           })}
@@ -163,24 +236,29 @@ function useDebounced<T>(value: T, ms: number): T {
   return v;
 }
 
-/** Every place any idea matching the sidebar's search came up, across conversations,
- * newest first: how a topic was explored over time. */
-function TopicTimeline({ q, onGo }: { q: string; onGo: () => void }) {
+/** Every place any idea matching the sidebar's search (`q`), or any of a topic's ideas
+ * (`ids`), was explored, across conversations, newest first: a topic over time. */
+function TopicTimeline({ q = "", ids, onGo }: { q?: string; ids?: string[]; onGo: () => void }) {
   const loop = useLoop();
   const [topic, setTopic] = useState<Topic | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const query = ids ? `ids=${encodeURIComponent(ids.join(","))}` : `q=${encodeURIComponent(q)}`;
   useEffect(() => {
     const ctl = new AbortController();
-    fetch(`/api/memory/topic?q=${encodeURIComponent(q)}`, { signal: ctl.signal })
+    fetch(`/api/memory/topic?${query}`, { signal: ctl.signal })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Error ${r.status}`))))
       .then(setTopic)
       .catch((e: Error) => e.name !== "AbortError" && setError(e.message));
     return () => ctl.abort();
-  }, [q, loop.threads]);
+  }, [query, loop.threads]);
   if (error) return <p className="explore-none">{error}</p>;
   if (!topic) return <p className="explore-none">Loading…</p>;
   if (!topic.steps.length)
-    return <p className="explore-none">No remembered idea matches “{q}”. Clear the search to see everything.</p>;
+    return (
+      <p className="explore-none">
+        {ids ? "It no longer comes up anywhere." : <>No remembered idea matches “{q}”. Clear the search to see everything.</>}
+      </p>
+    );
   const threads = new Set(topic.steps.map((s) => s.thread)).size;
   return (
     <>
@@ -188,7 +266,7 @@ function TopicTimeline({ q, onGo }: { q: string; onGo: () => void }) {
         {topic.steps.length} {topic.steps.length === 1 ? "place" : "places"}
         {threads > 1 && ` in ${threads} conversations`}
         {!!topic.ideas.length && `, ${topic.ideas.length} remembered ${topic.ideas.length === 1 ? "idea" : "ideas"}`}.
-        Clear the search to see everything.
+        {!ids && " Clear the search to see everything."}
       </p>
       <ol className="trail">
         {topic.steps.map((s, i) => (
@@ -262,7 +340,7 @@ function TopicItem({
                 <button
                   className="link-idea"
                   title="Where this idea came up over time"
-                  onClick={() => loop.showExplore({ kind: "trail", id: i.id, concept: i.concept })}
+                  onClick={() => loop.showExplore({ kind: "trail", id: i.id, concept: i.concept, back: loop.explore ?? undefined })}
                 >
                   {i.concept}
                 </button>
@@ -356,7 +434,7 @@ function TrailItem({
               key={i.id}
               className="link-idea"
               title="Where this idea came up over time"
-              onClick={() => loop.showExplore({ kind: "trail", id: i.id, concept: i.concept })}
+              onClick={() => loop.showExplore({ kind: "trail", id: i.id, concept: i.concept, back: loop.explore ?? undefined })}
             >
               {i.concept}
             </button>

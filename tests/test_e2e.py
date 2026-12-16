@@ -741,9 +741,38 @@ def test_share_segments_show_their_part_and_open_on_tap(page) -> None:
     assert item.get_attribute("data-path").endswith("/view/bars/0/parts/1")
 
 
-def test_the_map_needs_the_memory(page) -> None:
+def test_the_map_shows_what_a_conversation_explored_and_jumps_there(page) -> None:
     ask(page, "How do vaccines work?")
-    assert page.get_by_role("button", name="Map").count() == 0  # no ideas to show
+    first = item(page, "/turns/0/view/items/0")
+    first.locator("> .head").click()
+    first.locator("> .body > .itemask button").click()  # go deeper, no question typed
+    page.wait_for_selector(".caret")
+    done(page)
+
+    turn = page.locator(".turn-wrap").first  # fold it: the map still finds what's inside
+    turn.hover()
+    turn.locator("> .fold").click()
+    assert turn.locator(".view").count() == 0
+
+    page.get_by_role("button", name="Map").click()
+    panel = page.locator("aside.explore")
+    assert panel.locator("h2").inner_text() == "This conversation"
+    assert panel.locator(".scopes").count() == 0  # no memory: no other conversations to map
+    assert "1 question, 1 more about parts of the answers" in panel.inner_text()
+    top = panel.locator(".qtree > li")
+    assert top.locator("> .qnode .q").inner_text() == "How do vaccines work?"
+    deeper = top.locator("> ol > li > .qnode")
+    assert deeper.locator(".q").inner_text() == "Deeper into Antigen shown"
+
+    deeper.click()  # unfolds the turn, opens the item, scrolls to the answer
+    answer = page.locator('[data-path="/turns/0/view/items/0/more/0"]')
+    answer.wait_for()
+    page.wait_for_function(
+        "() => document.querySelector('[data-path=\"/turns/0/view/items/0/more/0\"]')"
+        "?.classList.contains('flash')"
+    )
+    page.keyboard.press("Escape")
+    assert page.locator("aside.explore").count() == 0
 
 
 class IdeaLLM:
@@ -797,9 +826,15 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         chip = pg.locator(".builds-on .idea-chip")
         assert "compound interest" in chip.inner_text()
 
-        # The map opens on the ideas: one row each, with where and when it came up.
+        # The map opens on this conversation's questions; "All ideas" spans them all,
+        # one row each, with where and when it came up.
         pg.get_by_role("button", name="Map").click()
         panel = pg.locator("aside.explore")
+        assert panel.locator("h2").inner_text() == "This conversation"
+        assert panel.locator(".qtree > li > .qnode .q").all_inner_texts() == [
+            "How does compound interest affect loans?"
+        ]
+        panel.get_by_role("button", name="All ideas").click()
         row = panel.locator(".ideas li").first
         row.wait_for()
         assert panel.locator(".ideas-head").all_inner_texts() == ["IDEAS"]  # no topics yet
@@ -810,7 +845,7 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         pg.wait_for_function(
             "() => document.querySelector('aside.explore h2')?.textContent === 'compound interest'"
         )
-        panel.get_by_role("button", name="Back to the map").click()
+        panel.get_by_role("button", name="Back").click()
         row.wait_for()
 
         pg.keyboard.press("Escape")
@@ -858,6 +893,7 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         pg.wait_for_selector(".hello")
         ask(pg, "Why save early?")
         pg.get_by_role("button", name="Map").click()
+        panel.get_by_role("button", name="All ideas").click()
         meta = panel.locator(".ideas li .meta").first
         pg.wait_for_function(
             "() => document.querySelector('aside.explore .ideas li .meta')?.textContent"

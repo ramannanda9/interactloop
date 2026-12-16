@@ -154,17 +154,23 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
         return convo.memory.overview() if convo.memory is not None else []
 
     @app.get("/api/memory/topic")
-    async def topic(q: str = "") -> dict:
+    async def topic(q: str = "", ids: str = "") -> dict:
         """Where `q` was explored: each place an idea matching it was explained, opened or
-        gone deeper into, with the sentence there about it and where that sentence is."""
-        if convo.memory is None or not q.strip():
+        gone deeper into, with the sentence there about it and where that sentence is.
+        With `ids` (comma-separated) instead: where those ideas were, as one topic."""
+        wanted = {i for i in ids.split(",") if i}
+        if convo.memory is None or not (q.strip() or wanted):
             return {"query": q, "ideas": [], "steps": []}
-        try:
-            ideas = await convo.memory.matching(q[:200])
-        except Exception as exc:  # noqa: BLE001 — the embedder failing leaves name matches
-            log.warning("topic search failed: %r", exc)
-            ideas = convo.memory.named(q)
-        q = q.strip()[:200]
+        if wanted:
+            ideas = [k for k in convo.memory.known() if k["id"] in wanted]
+            q = ""
+        else:
+            try:
+                ideas = await convo.memory.matching(q[:200])
+            except Exception as exc:  # noqa: BLE001 — the embedder failing leaves name matches
+                log.warning("topic search failed: %r", exc)
+                ideas = convo.memory.named(q)
+            q = q.strip()[:200]
         found = topic_steps(
             convo.store,
             convo.memory.steps([k["id"] for k in ideas]),

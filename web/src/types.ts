@@ -171,8 +171,14 @@ export interface Trail {
   steps: TrailStep[];
 }
 
-/** The side panel: the ideas explored (across conversations), or where one came up. */
-export type Explore = { kind: "map" } | { kind: "trail"; id: string; concept: string };
+/** The side panel: what this conversation explored (its questions); the ideas explored
+ * across conversations, in topics; where a topic's ideas were explored; or where one
+ * idea came up. */
+export type Explore =
+  | { kind: "conversation" }
+  | { kind: "map" }
+  | { kind: "topic"; name: string; ids: string[] }
+  | { kind: "trail"; id: string; concept: string; back?: Explore };
 
 /** One idea in the broad view, from /api/memory/ideas. */
 export interface IdeaRow {

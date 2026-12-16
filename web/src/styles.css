@@ -321,7 +321,11 @@
   .explore-head .act:hover { background: var(--soft); color: var(--ink); }
   .explore-sub, .explore-none { margin: 0 16px 10px; font-size: 13px; color: var(--muted); }
   .explore ol { list-style: none; margin: 0; padding: 0; }
-  .trail { padding: 0 10px !important; }
+  .qtree, .trail { padding: 0 10px !important; }
+  .qtree ol { margin-left: 13px !important; padding-left: 10px !important; border-left: 1px solid var(--line); }
+  .scopes { display: flex; gap: 2px; margin: 0 16px 10px; padding: 2px; border-radius: 8px; background: var(--soft); }
+  .scopes button { flex: 1; padding: 4px 8px; border-radius: 6px; font-size: 12.5px; color: var(--muted); }
+  .scopes button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
   .qnode { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%;
     padding: 6px 8px; border-radius: 8px; text-align: left; font-size: 14px; }
   .qnode:hover:not(:disabled) { background: var(--soft); }
@@ -354,17 +358,15 @@
   .ideas .idea-sum { margin-top: 3px; }
   .topics { list-style: none; margin: 0; padding: 0 8px; }
   .topics > li { border-radius: 8px; margin-bottom: 2px; }
-  .topics > li.open { background: var(--bg); padding-bottom: 4px; }
   .topic-row {
     display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%;
     padding: 7px 8px; border-radius: 8px; text-align: left; font: inherit; color: inherit;
   }
   .topic-row:hover { background: var(--bg); }
   .topic-name { font-size: 14px; font-weight: 600; }
-  .topic-name .chev { display: inline-block; width: 14px; color: var(--muted); font-size: 11px; }
-  .topic-row .meta { font-size: 12px; color: var(--muted); padding-left: 14px; }
-  .topic-also { font-size: 12px; color: var(--muted); padding-left: 14px; line-height: 1.4; }
-  .topics .ideas { padding: 0 0 0 14px; }
+  .topic-name .chev { margin-left: 6px; color: var(--muted); font-weight: 400; }
+  .topic-row .meta { font-size: 12px; color: var(--muted); }
+  .topic-also { font-size: 12px; color: var(--muted); line-height: 1.4; }
   .step-sums { display: flex; flex-direction: column; gap: 3px; margin: -2px 0 6px 8px; }
   .idea-sum { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
   .idea-sum .link-idea { margin-right: 6px; }
