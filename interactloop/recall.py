@@ -315,7 +315,7 @@ def _place(state: dict, tid: str, title: str, path: str, at: float) -> dict[str,
         node = _resolve(state, path)
     except Exception:  # noqa: BLE001 — gone since
         return None
-    if not isinstance(node, dict):
+    if not isinstance(node, dict) or node.get("recalled"):  # a recap: not what was said
         return None
     if isinstance(node.get("at"), (int, float)):  # when it was answered, as the page shows
         at = float(node["at"])
@@ -353,7 +353,7 @@ def _conversation(
     state: dict, tid: str, title: str, updated: float, within: Callable[[float | None], bool]
 ) -> dict[str, Any] | None:
     """A whole conversation, as the questions asked in it, if it was active `within`."""
-    places = list(answers(state))
+    places = [(p, a) for p, a in answers(state) if not a.get("recalled")]  # not recaps
     times = [a["at"] for _, a in places if isinstance(a.get("at"), (int, float))]
     if not places or not (any(within(t) for t in times) or (not times and within(updated))):
         return None

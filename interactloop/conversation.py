@@ -240,9 +240,10 @@ class Conversation:
             if answer.get("fixes") and not _has_code(state, answer["fixes"]):
                 answer = {k: v for k, v in answer.items() if k != "fixes"}
             concepts = answer.pop("concepts", None) or []
-            if answer.pop("recalled", False):
+            if answer.get("recalled"):
                 # A recap retells earlier conversations: nothing was explored here, so
-                # no idea is added or counted again (and none gets a topic from it).
+                # no idea is added or counted again (and none gets a topic from it). It
+                # stays marked, so a later recall doesn't find the retelling.
                 concepts = []
             built_on = [links[n.lower()] | {"concept": n} for n in answer.pop("built_on", None) or []
                         if n.lower() in links]  # fmt: skip

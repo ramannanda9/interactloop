@@ -150,10 +150,15 @@ def test_a_question_about_earlier_conversations_is_answered_from_them(tmp_path) 
         }
     ]
     # A recap explored nothing: the idea it retold isn't recorded again, nor given a topic.
-    assert "recalled" not in store.get("now")["turns"][0]
+    assert store.get("now")["turns"][0]["recalled"] is True  # marked as a recap
     idea = mem.named("compound interest")[0]
     assert [s["thread"] for s in mem.steps([idea["id"]])] == ["money"]
     assert mem.topic_names() == []
+    # And a later recall doesn't find the recap, though its title has the words.
+    later = asyncio.run(Recall(store, mem, "later", clock).find("compound interest"))
+    assert [p["place"]["thread"] for p in later] == ["money"]
+    since = asyncio.run(Recall(store, mem, "later", clock).find("", since=T0 + 8 * DAY))
+    assert since == []
 
     # Dates in the question, read here: nothing then, and the answer is told so.
     answer = StreamingLLM(reply("I couldn't find it.", STEPS))
