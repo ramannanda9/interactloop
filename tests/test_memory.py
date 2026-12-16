@@ -378,48 +378,18 @@ def test_an_idea_has_a_trail_of_every_place_it_came_up(db) -> None:
     assert client.get("/api/memory/nope/trail").status_code == 404
 
 
-def test_the_map_links_conversations_through_their_ideas(db) -> None:
-    from fastapi.testclient import TestClient
+def test_ideas_close_in_meaning_group_into_topics() -> None:
+    from interactloop.memory import group
 
-    from interactloop.app.server import create_app
+    def at(deg):  # a unit vector at an angle: cosines are known
+        return [math.cos(math.radians(deg)), math.sin(math.radians(deg))]
 
-    store = ThreadStore(db)
-    ticks = iter(range(1_765_000_000, 1_765_000_100))
-    clock = lambda: float(next(ticks))
-    mem = Memory(db, embedder=FakeEmbedder(), clock=clock)
-    explained = {**STEPS, "concepts": CONCEPTS}
-    llm = StreamingLLM(
-        reply("Interest on interest.", explained),
-        reply("Loans compound too.", {**explained, "built_on": ["compound interest"]}),
-        reply("Start early.", explained),
-        reply("Antigens.", STEPS),
-    )
-    convo = Conversation(store, HarnessResponder(llm), clock=clock, memory=mem)
-    collect(convo, run_input(thread="a", message="What is compound interest?"))
-    collect(convo, run_input(thread="b", message="How does compound interest affect loans?"))
-    collect(convo, run_input(thread="c", message="Why save early?"))
-    collect(convo, run_input(thread="d", message="How do vaccines work?"))
-
-    client = TestClient(
-        create_app(convo, "fake:model", clock=lambda: 1_765_000_500.0), base_url="http://127.0.0.1"
-    )
-    got = client.get("/api/explored").json()
-    assert [c["thread"] for c in got["conversations"]] == ["d", "c", "b", "a"]  # newest first
-    assert [c["questions"] for c in got["conversations"]] == [1, 1, 1, 1]
-    links = [(x["kind"], x["from"], x["to"], x["concept"]) for x in got["links"]]
-    assert links == [
-        ("built_on", "a", "b", "compound interest"),  # the answer said so
-        ("shared", "b", "c", "compound interest"),  # next place it came up; a→c is implied
-    ]
-    assert got["links"][0]["to_path"] == "/turns/0" and got["links"][0]["from_path"] == "/turns/0"
-
-    store.delete("b", now=1_765_000_400.0)  # a deleted conversation takes its links along
-    got = client.get("/api/explored").json()
-    assert [(x["kind"], x["from"], x["to"]) for x in got["links"]] == [("shared", "a", "c")]
-
-    store.restore("b", now=1_765_000_401.0)
-    assert client.delete(f"/api/memory/{got['links'][0]['id']}").json() == {"ok": True}
-    assert client.get("/api/explored").json()["links"] == []  # forgotten: no links at all
+    vectors = [at(0), at(10), None, at(90), at(100), at(45)]
+    got = sorted(sorted(g) for g in group(vectors, 0.9))
+    assert got == [[0, 1], [2], [3, 4], [5]]  # no vector: alone; 45° is close to neither
+    # Average linkage: lower, 45° joins the pair it averages 0.76 with, not the other.
+    assert sorted(sorted(g) for g in group(vectors, 0.6)) == [[0, 1, 5], [2], [3, 4]]
+    assert group(vectors, None) == [[i] for i in range(6)]  # untuned model: no topics
 
 
 def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
@@ -552,7 +522,9 @@ def test_a_step_never_shows_what_its_answer_did_not_say() -> None:
     assert closest(texts, "vaccines train antibodies") == ("", "")  # nothing close: nothing
 
 
-def test_the_ideas_overview_puts_explored_ideas_first_newest_first(db) -> None:
+def test_the_ideas_overview_is_topics_newest_first(db) -> None:
+    import dataclasses
+
     from fastapi.testclient import TestClient
 
     from interactloop.app.server import create_app
@@ -567,19 +539,33 @@ def test_the_ideas_overview_puts_explored_ideas_first_newest_first(db) -> None:
     asyncio.run(mem.record("a", "/turns/0/view/items/0/more/0", "deeper", [ci]))
     asyncio.run(mem.record("b", "/turns/0", "asked", [ci]))
     asyncio.run(mem.record("b", "/turns/0", "asked", [ci]))  # the same place again
+    asyncio.run(mem.record("b", "/turns/1", "asked", [{"name": "rule of 72"}]))
     asyncio.run(mem.record("c", "/turns/0", "asked", [{"name": "antigen"}]))  # newest
+    # Vectors as an embedder would have stored them (finance one way, vaccines another),
+    # and a cutoff, as a tuned model has.
+    angle = {"compound interest": 0, "APR": 20, "rule of 72": 10, "antigen": 90}
+    for name, deg in angle.items():
+        vec = [math.cos(math.radians(deg)), math.sin(math.radians(deg))]
+        mem._db.execute(
+            "UPDATE memory_concepts SET vector = ? WHERE name = ?", (json.dumps(vec), name)
+        )
+    mem._db.commit()
+    mem.tuning = dataclasses.replace(mem.tuning, group=0.9)
 
     client = TestClient(
         create_app(Conversation(store, None, memory=mem)), base_url="http://127.0.0.1"
     )
     got = client.get("/api/memory/ideas").json()
-    rows = [(i["concept"], i["explored"], i["places"], i["conversations"]) for i in got]
-    assert rows == [
-        ("compound interest", True, 3, 2),  # explored further: first
-        ("antigen", False, 1, 1),  # then those that only came up, newest first
-        ("APR", False, 1, 1),
+    assert [(t["name"], [i["concept"] for i in t["ideas"]]) for t in got] == [
+        ("antigen", ["antigen"]),  # newest first
+        # Named for the idea in the most places; explored further first, then newest.
+        ("compound interest", ["compound interest", "rule of 72", "APR"]),
     ]
-    assert got[0]["summary"] == "interest on interest"
+    money = got[1]
+    assert (money["places"], money["conversations"], money["explored"]) == (4, 2, True)
+    assert [(i["places"], i["conversations"]) for i in money["ideas"]] == [(3, 2), (1, 1), (1, 1)]
+    assert money["ideas"][0]["summary"] == "interest on interest"
     store.delete("b", now=2.0)  # a deleted conversation no longer counts
-    assert client.get("/api/memory/ideas").json()[0]["places"] == 2
-    assert client.get("/api/memory/ideas").json()[0]["conversations"] == 1
+    money = client.get("/api/memory/ideas").json()[1]
+    assert [i["concept"] for i in money["ideas"]] == ["compound interest", "APR"]
+    assert (money["places"], money["conversations"]) == (2, 1)

@@ -42,12 +42,14 @@ class Tuning:
     auto_merge / ask_judge: one concept against another ("name: summary", no instruction).
     Only a very close match merges on its own; the middle goes to the judge.
     related: a question against a concept (the question with `query_prompt`), for FAMILIAR.
+    group: concepts in one topic, for the overview (average similarity); None: no topics.
     """
 
     auto_merge: float
     ask_judge: float
     related: float
     query_prompt: str | None = None
+    group: float | None = None
 
 
 # Measured on hand-written sets (38 concept pairs; 16 questions against 5 concepts).
@@ -59,6 +61,9 @@ TUNING = {
         ask_judge=0.55,
         related=0.45,
         query_prompt="Instruct: Given a question, find ideas it builds on or relates to\nQuery: ",
+        # 70 real ideas: 0.6 gave 7 topics (MoE, attention, chip exports, Landlock, …) and
+        # 18 on their own; 0.5 put 40 into one, 0.65 split MoE and attention apart.
+        group=0.60,
     ),
     # Same idea 0.52-0.84, related 0.20-0.62, unrelated <= 0.27. Questions: right concept on
     # top 9/11, real matches 0.10-0.49 ("rule of 72" vs compound interest: 0.13), unrelated
@@ -346,60 +351,53 @@ class Memory:
                 step["ideas"].append({"id": cid, "concept": name, "summary": summary})
         return sorted(steps.values(), key=lambda s: s["at"], reverse=True)
 
-    def shared(self) -> list[dict[str, Any]]:
-        """Ideas that came up in more than one conversation: each conversation's first
-        place for it, in order of time."""
-        rows = self._db.execute(
-            "SELECT e.concept_id, c.name, e.thread_id, e.path, e.ts FROM memory_events e"
-            " JOIN memory_concepts c ON c.id = e.concept_id"
-            " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
-            " ORDER BY e.ts, e.seq"
-        ).fetchall()
-        ideas: dict[str, dict[str, Any]] = {}
-        for cid, name, tid, path, ts in rows:
-            idea = ideas.setdefault(cid, {"id": cid, "concept": name, "places": {}})
-            idea["places"].setdefault(tid, {"thread": tid, "path": path, "at": ts})
-        return [
-            {**idea, "places": list(idea["places"].values())}
-            for idea in ideas.values()
-            if len(idea["places"]) > 1
-        ]
-
     def overview(self) -> list[dict[str, Any]]:
-        """Every idea, for a broad view of what was explored: those explored further
-        (opened, gone deeper into, explained on request) first, then those that only came
-        up; newest first within each. With how many places and conversations, and when
-        last."""
-        places = dict(
-            self._db.execute(
-                "SELECT e.concept_id, COUNT(DISTINCT e.thread_id || ' ' || e.path)"
-                " FROM memory_events e"
-                " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
-                " GROUP BY e.concept_id"
-            ).fetchall()
-        )
+        """Every idea, in topics: ideas close in meaning grouped on this machine (by their
+        stored vectors; no model call), newest first. A topic is named after its idea that
+        came up in the most places; its ideas go explored further (opened, gone deeper
+        into, explained on request) first, then newest first. An idea close to no other is
+        a topic of its own. Each with how many places and conversations, and when last."""
+        spots: dict[str, set[tuple[str, str]]] = {}
+        for cid, tid, path in self._db.execute(
+            "SELECT DISTINCT e.concept_id, e.thread_id, e.path FROM memory_events e"
+            " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
+        ):
+            spots.setdefault(cid, set()).add((tid, path))
+        known = self.known()
         ideas = [
             {
                 "id": k["id"],
                 "concept": k["name"],
                 "summary": k["summary"],
-                "places": places.get(k["id"], 0),
+                "places": len(spots.get(k["id"], ())),
                 "conversations": len(k["places"]),
                 "last": k["last"],
-                "last_in": k["last_in"],
                 "explored": k["interest"] > 0,
             }
-            for k in self.known()
+            for k in known
         ]
-        return sorted(ideas, key=lambda i: (not i["explored"], -i["last"]))
+        topics = []
+        for members in group([k["vector"] for k in known], self.tuning.group):
+            rows = sorted(
+                (ideas[i] for i in members), key=lambda i: (not i["explored"], -i["last"])
+            )
+            where = set().union(*(spots.get(i["id"], set()) for i in rows))
+            topics.append(
+                {
+                    "name": max(rows, key=lambda i: (i["places"], i["last"]))["concept"],
+                    "ideas": rows,
+                    "places": len(where),
+                    "conversations": len({tid for tid, _ in where}),
+                    "last": max(i["last"] for i in rows),
+                    "explored": any(i["explored"] for i in rows),
+                }
+            )
+        return sorted(topics, key=lambda t: -t["last"])
 
     def first_seen(self) -> dict[str, float]:
         """When each conversation first explained or opened a remembered idea."""
         rows = self._db.execute("SELECT thread_id, MIN(ts) FROM memory_events GROUP BY thread_id")
         return dict(rows.fetchall())
-
-    def concept_ids(self) -> set[str]:
-        return {row[0] for row in self._db.execute("SELECT id FROM memory_concepts")}
 
     def forget(self, concept_id: str) -> bool:
         """Forget one idea everywhere: its events, its name and its aliases."""
@@ -551,3 +549,34 @@ def _names(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
     return [v.strip() for v in value if isinstance(v, str) and 0 < len(v.strip()) <= 60]
+
+
+def group(vectors: list[list[float] | None], cutoff: float | None) -> list[list[int]]:
+    """Indexes of `vectors` in groups whose members are, on average, at least `cutoff`
+    alike (cosine; average linkage). An index with no vector, or no cutoff, stands alone.
+    numpy does the arithmetic: present wherever an embedder made the vectors."""
+    alone = [[i] for i, v in enumerate(vectors) if not v]
+    have = [i for i, v in enumerate(vectors) if v]
+    if cutoff is None or len(have) < 2:
+        return [[i] for i in range(len(vectors))]
+    try:
+        import numpy as np
+    except ImportError:
+        return [[i] for i in range(len(vectors))]
+    x = np.array([vectors[i] for i in have], dtype=float)
+    x /= np.linalg.norm(x, axis=1, keepdims=True)
+    sim = x @ x.T
+    np.fill_diagonal(sim, -np.inf)
+    members = [[i] for i in have]
+    while True:
+        a, b = np.unravel_index(int(np.argmax(sim)), sim.shape)
+        if sim[a, b] < cutoff:
+            break
+        na, nb = len(members[a]), len(members[b])
+        merged = (na * sim[a] + nb * sim[b]) / (na + nb)  # average linkage
+        sim[a], sim[:, a] = merged, merged
+        sim[b], sim[:, b] = -np.inf, -np.inf
+        sim[a, a] = -np.inf
+        members[a] += members[b]
+        members[b] = []
+    return [m for m in members if m] + alone

@@ -20,7 +20,6 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from interactloop.conversation import Conversation, describe_place
-from interactloop.explored import explored
 from interactloop.explored import topic as topic_steps
 from interactloop.files import FileError
 
@@ -141,11 +140,6 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
             log.warning("memory search failed: %r", exc)
             return []
 
-    @app.get("/api/explored")
-    async def explored_map() -> dict:
-        """Every conversation, oldest first, and how they connect through shared ideas."""
-        return explored(convo.store, convo.memory, clock())
-
     def described(steps: list[dict]) -> list[dict]:
         """Each step with what was asked at its place (conversation.describe_place)."""
         states: dict[str, dict] = {}
@@ -156,7 +150,7 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
 
     @app.get("/api/memory/ideas")
     async def ideas() -> list[dict]:
-        """Every idea remembered: the broad view of what was explored."""
+        """Every idea remembered, in topics: the broad view of what was explored."""
         return convo.memory.overview() if convo.memory is not None else []
 
     @app.get("/api/memory/topic")

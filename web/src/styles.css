@@ -321,8 +321,7 @@
   .explore-head .act:hover { background: var(--soft); color: var(--ink); }
   .explore-sub, .explore-none { margin: 0 16px 10px; font-size: 13px; color: var(--muted); }
   .explore ol { list-style: none; margin: 0; padding: 0; }
-  .qtree, .trail { padding: 0 10px !important; }
-  .qtree ol { margin-left: 13px !important; padding-left: 10px !important; border-left: 1px solid var(--line); }
+  .trail { padding: 0 10px !important; }
   .qnode { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%;
     padding: 6px 8px; border-radius: 8px; text-align: left; font-size: 14px; }
   .qnode:hover:not(:disabled) { background: var(--soft); }
@@ -334,39 +333,11 @@
     background: var(--surface); border: 2px solid var(--accent); box-sizing: border-box; }
   .trail li.new-thread::after { top: 38px; }
   .trail-thread { font-size: 12px; font-weight: 600; color: var(--ink); padding: 10px 8px 2px; }
-  .explore-sub.tight { margin: 2px 0 4px 26px; }
   .explore-head .back { font-size: 20px; line-height: 1; }
-  /* The map: conversations down a timeline, lines between those sharing an idea */
-  .convmap { position: relative; padding: 0 10px 0 0; }
-  .convlines { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
-  .convlines path { fill: none; stroke: var(--accent); stroke-width: 1.5; opacity: .7; }
-  .convlines path.shared { stroke: var(--muted); stroke-dasharray: 3 3; opacity: .8; }
-  .convmap > ol { padding-left: 38px !important; position: relative; }
-  .convmap > ol > li { position: relative; padding: 4px 0 8px; }
-  .convmap > ol > li::before { content: ""; position: absolute; left: -12px; top: 12px; width: 9px; height: 9px;
-    border-radius: 50%; background: var(--surface); border: 2px solid var(--accent); box-sizing: border-box; }
-  .convmap > ol > li.on::before { background: var(--accent); }
-  .conv-head { display: flex; align-items: flex-start; gap: 2px; }
-  .conv-toggle { flex: none; width: 20px; height: 22px; color: var(--muted); border-radius: 5px; }
-  .conv-toggle:hover { background: var(--soft); color: var(--ink); }
-  .conv-title { text-align: left; font-size: 14px; font-weight: 600; padding: 1px 4px; border-radius: 6px; }
-  .conv-title:hover:not(:disabled) { color: var(--accent); }
-  .conv-meta { font-size: 12px; color: var(--muted); margin: 0 0 2px 26px; }
-  .conv-links { list-style: none; margin: 2px 0 4px 26px; padding: 0; font-size: 12px; color: var(--muted); }
-  .conv-links li { padding: 1px 0; }
-  .conv-links li.built_on::before { content: "← "; color: var(--accent); }
-  .conv-links li.shared::before { content: "⇠ "; }
-  .link-idea, .link-from { font-size: 12px; padding: 0; color: var(--ink); text-decoration: underline;
+  .link-idea { font-size: 12px; padding: 0; color: var(--ink); text-decoration: underline;
     text-decoration-color: var(--line); text-underline-offset: 2px; }
-  .link-idea:hover, .link-from:hover:not(:disabled) { color: var(--accent); text-decoration-color: currentColor; }
-  .convmap .qtree { padding: 0 0 0 18px !important; }
+  .link-idea:hover { color: var(--accent); text-decoration-color: currentColor; }
   .step-ideas { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: -2px 0 4px 8px; }
-  .explore-tabs { display: flex; gap: 4px; padding: 8px 16px 0; }
-  .explore-tabs button {
-    font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 6px;
-    border: 1px solid transparent; background: none; color: var(--muted); cursor: pointer;
-  }
-  .explore-tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--line); background: var(--surface); }
   .ideas-head {
     font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
     margin: 14px 16px 4px; font-weight: 600;
@@ -380,8 +351,20 @@
   }
   .idea-name { font-size: 14px; font-weight: 500; }
   .idea-row .meta { font-size: 12px; color: var(--muted); }
-  .explore-tabs + .explore-sub { margin-top: 6px; }
   .ideas .idea-sum { margin-top: 3px; }
+  .topics { list-style: none; margin: 0; padding: 0 8px; }
+  .topics > li { border-radius: 8px; margin-bottom: 2px; }
+  .topics > li.open { background: var(--bg); padding-bottom: 4px; }
+  .topic-row {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%;
+    padding: 7px 8px; border-radius: 8px; text-align: left; font: inherit; color: inherit;
+  }
+  .topic-row:hover { background: var(--bg); }
+  .topic-name { font-size: 14px; font-weight: 600; }
+  .topic-name .chev { display: inline-block; width: 14px; color: var(--muted); font-size: 11px; }
+  .topic-row .meta { font-size: 12px; color: var(--muted); padding-left: 14px; }
+  .topic-also { font-size: 12px; color: var(--muted); padding-left: 14px; line-height: 1.4; }
+  .topics .ideas { padding: 0 0 0 14px; }
   .step-sums { display: flex; flex-direction: column; gap: 3px; margin: -2px 0 6px 8px; }
   .idea-sum { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
   .idea-sum .link-idea { margin-right: 6px; }

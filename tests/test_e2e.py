@@ -741,39 +741,9 @@ def test_share_segments_show_their_part_and_open_on_tap(page) -> None:
     assert item.get_attribute("data-path").endswith("/view/bars/0/parts/1")
 
 
-def test_the_map_shows_what_a_conversation_explored_and_jumps_there(page) -> None:
+def test_the_map_needs_the_memory(page) -> None:
     ask(page, "How do vaccines work?")
-    first = item(page, "/turns/0/view/items/0")
-    first.locator("> .head").click()
-    first.locator("> .body > .itemask button").click()  # go deeper, no question typed
-    page.wait_for_selector(".caret")
-    done(page)
-
-    turn = page.locator(".turn-wrap").first  # fold it: the map still finds what's inside
-    turn.hover()
-    turn.locator("> .fold").click()
-    assert turn.locator(".view").count() == 0
-
-    page.get_by_role("button", name="Map").click()
-    panel = page.locator("aside.explore")
-    assert panel.locator("h2").inner_text() == "What you've explored"
-    here = panel.locator(".convmap > ol > li.on")  # this conversation, unfolded
-    assert here.locator(".conv-title").inner_text() == "How do vaccines work?"
-    assert "1 question, 1 more about parts of the answers" in here.inner_text()
-    top = here.locator(".qtree > li")
-    assert top.locator("> .qnode .q").inner_text() == "How do vaccines work?"
-    deeper = top.locator("> ol > li > .qnode")
-    assert deeper.locator(".q").inner_text() == "Deeper into Antigen shown"
-
-    deeper.click()  # unfolds the turn, opens the item, scrolls to the answer
-    answer = page.locator('[data-path="/turns/0/view/items/0/more/0"]')
-    answer.wait_for()
-    page.wait_for_function(
-        "() => document.querySelector('[data-path=\"/turns/0/view/items/0/more/0\"]')"
-        "?.classList.contains('flash')"
-    )
-    page.keyboard.press("Escape")
-    assert page.locator("aside.explore").count() == 0
+    assert page.get_by_role("button", name="Map").count() == 0  # no ideas to show
 
 
 class IdeaLLM:
@@ -832,7 +802,7 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         panel = pg.locator("aside.explore")
         row = panel.locator(".ideas li").first
         row.wait_for()
-        assert panel.locator(".ideas-head").all_inner_texts() == ["EXPLORED FURTHER"]
+        assert panel.locator(".ideas-head").all_inner_texts() == ["IDEAS"]  # no topics yet
         assert row.locator(".idea-name").inner_text() == "compound interest"
         assert row.locator(".meta").inner_text().startswith("4 places · 2 conversations · ")
         assert row.locator(".sum-text").inner_text() == "interest on interest"
@@ -843,26 +813,6 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         panel.get_by_role("button", name="Back to the map").click()
         row.wait_for()
 
-        # Conversations: both, newest first, linked by the idea the second built on.
-        panel.get_by_role("tab", name="Conversations").click()
-        convs = pg.locator(".convmap > ol > li")
-        convs.nth(1).wait_for()
-        assert convs.locator(".conv-title").all_inner_texts() == [
-            "How does compound interest affect loans?",
-            "What is compound interest?",
-        ]
-        assert (
-            "2 conversations, 3 questions, 1 link through shared ideas"
-            in pg.locator("aside.explore .explore-sub").first.inner_text()
-        )
-        assert pg.locator(".convlines path.built_on").count() == 1
-        link = convs.nth(0).locator(".conv-links li")
-        assert link.inner_text() == "Built on compound interest from What is compound interest?"
-        convs.nth(1).locator(".conv-toggle").click()  # unfold the other one: its questions
-        convs.nth(1).locator(".qtree .qnode").first.wait_for()
-        assert convs.nth(1).locator(".qtree > li > ol .q").inner_text() == (
-            "Deeper into Compound interest"
-        )
         pg.keyboard.press("Escape")
 
         chip.hover()
@@ -902,34 +852,18 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
             " === 'What is compound interest?'"
         )
 
-        # A third conversation, seconds later: newest first on the map, with the idea
-        # coming up again as a dashed link.
+        # A third conversation: the idea's row counts it.
         pg.keyboard.press("Escape")
         pg.click(".sidebar .newbtn")
         pg.wait_for_selector(".hello")
         ask(pg, "Why save early?")
-        pg.get_by_role("button", name="Map").click()  # still on conversations, as left
-        convs = pg.locator(".convmap > ol > li")
-        convs.nth(2).wait_for()
-        assert convs.locator(".conv-title").all_inner_texts() == [
-            "Why save early?",
-            "How does compound interest affect loans?",
-            "What is compound interest?",
-        ]
-        assert pg.locator(".convlines path.built_on").count() == 1
-        assert pg.locator(".convlines path.shared").count() == 1
-        assert convs.nth(0).locator(".conv-links li").inner_text() == (
-            "Also compound interest in How does compound interest affect loans?"
-        )
-        convs.nth(0).locator(".link-idea").click()  # the idea's trail, from the map
-        panel.locator(".trail li").nth(4).wait_for()
-        panel.get_by_role("button", name="Back to the map").click()
-        pg.locator(".convmap").wait_for()
-        pg.locator(".convmap > ol > li").nth(1).locator(".link-from").click()
+        pg.get_by_role("button", name="Map").click()
+        meta = panel.locator(".ideas li .meta").first
         pg.wait_for_function(
-            "() => document.querySelector('.sidebar li.on .open')?.textContent"
-            " === 'What is compound interest?'"
+            "() => document.querySelector('aside.explore .ideas li .meta')?.textContent"
+            ".startsWith('5 places · 3 conversations')"
         )
+        assert meta.is_visible()
 
         # A search is a topic: every place a matching idea came up, across conversations.
         pg.fill(".sidebar .search", "interest")
@@ -953,17 +887,9 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
             " return el && el.classList.contains('open') && el.classList.contains('flash'); }"
         )
         assert panel.locator(".step-ideas").count() == 0  # one idea: not repeated on each step
-        pg.fill(".sidebar .search", "")  # cleared: the whole map again
-        pg.wait_for_function(
-            "() => document.querySelector('aside.explore h2')?.textContent === 'What you\\'ve explored'"
-        )
-
-        # Scrolled, nothing passes over the panel's title: the map's rows and dots are
-        # positioned, and used to paint over it.
+        # Scrolled, nothing passes over the panel's title: the timeline's dots are
+        # positioned, and the map's used to paint over it.
         pg.set_viewport_size({"width": 1100, "height": 420})
-        for li in pg.locator(".convmap > ol > li").all():
-            if li.locator(".conv-toggle").get_attribute("aria-expanded") == "false":
-                li.locator(".conv-toggle").click()
         assert panel.evaluate("el => el.scrollHeight > el.clientHeight + 100")
         for y in range(20, 200, 15):
             panel.evaluate(f"el => el.scrollTo(0, {y})")
@@ -980,3 +906,8 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
                 }"""
             )
             assert covered == [], (y, covered)
+
+        pg.fill(".sidebar .search", "")  # cleared: the ideas again
+        pg.wait_for_function(
+            "() => document.querySelector('aside.explore h2')?.textContent === 'What you\\'ve explored'"
+        )

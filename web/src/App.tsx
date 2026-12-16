@@ -97,11 +97,11 @@ function Header({ side, onSide }: { side: boolean; onSide: () => void }) {
   );
 }
 
-/** Opens (or closes) the map of everything explored, across conversations. */
+/** Opens (or closes) the ideas explored across conversations: none without the memory. */
 function MapButton() {
   const loop = useLoop();
   const on = loop.explore?.kind === "map";
-  if (!loop.state.turns.length && !loop.threads.length) return null;
+  if (!loop.memory || (!loop.state.turns.length && !loop.threads.length)) return null;
   return (
     <button
       className={`hbtn${on ? " on" : ""}`}

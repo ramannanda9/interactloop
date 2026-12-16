@@ -171,36 +171,7 @@ export interface Trail {
   steps: TrailStep[];
 }
 
-/** A conversation on the map of everything explored, from /api/explored. */
-export interface MapConversation {
-  thread: string;
-  title: string;
-  /** Unix seconds: when it started, and when it last changed. */
-  started: number;
-  updated: number;
-  /** Answers in it, follow-ups included. */
-  questions: number;
-}
-
-/** How two conversations connect: an answer in `to` built on an idea from `from`, or the
- * idea came up in `from` and next in `to`. */
-export interface MapLink {
-  kind: "built_on" | "shared";
-  from: string;
-  from_path: string;
-  to: string;
-  to_path: string;
-  id?: string;
-  concept: string;
-  at?: number;
-}
-
-export interface Explored {
-  conversations: MapConversation[];
-  links: MapLink[];
-}
-
-/** The side panel: everything explored (across conversations), or where one idea came up. */
+/** The side panel: the ideas explored (across conversations), or where one came up. */
 export type Explore = { kind: "map" } | { kind: "trail"; id: string; concept: string };
 
 /** One idea in the broad view, from /api/memory/ideas. */
@@ -211,8 +182,17 @@ export interface IdeaRow {
   places: number;
   conversations: number;
   last: number;
-  last_in: string;
   /** Opened, gone deeper into, or explained on request; else it only came up. */
+  explored: boolean;
+}
+
+/** Ideas close in meaning, grouped on this machine; named after its most-discussed idea. */
+export interface IdeaTopic {
+  name: string;
+  ideas: IdeaRow[];
+  places: number;
+  conversations: number;
+  last: number;
   explored: boolean;
 }
 
