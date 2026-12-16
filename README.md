@@ -252,5 +252,5 @@ npm run build      # rebuild interactloop/app/static/ — commit it (CI checks i
 - [ ] Forget an idea from the Map (today only × on a *Builds on* chip)
 - [ ] Per-item sources (citations are kept per answer today)
 - [x] Scatter, and a broad tree drawn as a map
-- [ ] More views: labeled picture, area charts, wide tables (past 4 columns)
+- [ ] Labeled picture, on figures from pages it looked up
 - [ ] Recall study vs a plain-text answer (does exploring beat reading?)
