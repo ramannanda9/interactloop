@@ -190,6 +190,8 @@ class Conversation:
             links = {f["concept"].lower(): f.pop("link") for f in familiar}
             if familiar:
                 payload["FAMILIAR"] = familiar
+            if topics := self._topics():
+                payload["TOPICS"] = topics  # to put new ideas under, rather than new names
 
             parent = slot.rpartition("/")[0]
             if not _exists(state, parent):  # an item's first question creates its list
@@ -259,6 +261,16 @@ class Conversation:
                     await self.memory.record(thread_id, slot, kind, concepts)
             except Exception:
                 log.warning("couldn't remember this turn", exc_info=True)
+
+    def _topics(self) -> list[str]:
+        """The topics ideas were put under so far; none when that fails."""
+        if self.memory is None:
+            return []
+        try:
+            return self.memory.topic_names()
+        except Exception:  # memory is never a reason for the answer to fail
+            log.warning("couldn't read the topics", exc_info=True)
+            return []
 
     async def _familiar(self, payload: dict[str, Any], thread_id: str) -> list[dict[str, Any]]:
         """Ideas from other conversations this request bears on (none for a "!" command)."""

@@ -95,18 +95,32 @@ def validate_answer(data: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _concepts(raw: Any) -> list[dict[str, str]]:
-    """The ideas an answer explained, for memory: never a reason to reject the answer, so
-    anything malformed is just left out."""
-    out: list[dict[str, str]] = []
+def _concepts(raw: Any) -> list[dict[str, Any]]:
+    """The ideas an answer explained, for memory: name and summary, with the other names
+    it goes by ("aka") and the broad subject it belongs to ("topic") when given. Never a
+    reason to reject the answer, so anything malformed is just left out."""
+    out: list[dict[str, Any]] = []
     for c in raw if isinstance(raw, list) else []:
         if not isinstance(c, dict):
             continue
-        name = re.sub(r"\s+", " ", str(c.get("name") or "")).strip()[:60]
-        summary = re.sub(r"\s+", " ", str(c.get("summary") or "")).strip()[:160]
-        if name and name.lower() not in {o["name"].lower() for o in out}:
-            out.append({"name": name, "summary": summary})
+        name = _one_line(c.get("name"), 60)
+        if not name or name.lower() in {o["name"].lower() for o in out}:
+            continue
+        idea: dict[str, Any] = {"name": name, "summary": _one_line(c.get("summary"), 160)}
+        aka = c.get("aka")
+        if isinstance(aka, list) and (names := [n for a in aka if (n := _one_line(a, 60))]):
+            idea["aka"] = names[:8]
+        if topic := _one_line(c.get("topic"), 60):
+            idea["topic"] = topic
+        out.append(idea)
     return out[:MAX_CONCEPTS]
+
+
+def _one_line(value: Any, limit: int) -> str:
+    """A short string on one line, or "" for anything that isn't one."""
+    if not isinstance(value, str):
+        return ""
+    return re.sub(r"\s+", " ", value).strip()[:limit]
 
 
 def validate_view(view: Any, *, nested: bool = False) -> dict[str, Any]:

@@ -184,6 +184,58 @@ def test_the_loop_remembers_and_the_next_conversation_builds_on_it(db) -> None:
     assert given["FAMILIAR"][0]["concept"] == "compound interest"
     assert given["FAMILIAR"][0]["in"] == "What is compound interest?"
     assert "What they've seen before" in llm.calls[1]["system"]
+    assert "TOPICS" not in given  # no idea had a topic
+
+
+def test_ideas_go_under_the_topics_answers_give_them(db) -> None:
+    store = ThreadStore(db)
+    mem = Memory(db)
+    moe = {
+        "name": "MoE routing",
+        "summary": "a router picks experts",
+        "aka": ["top-k routing"],
+        "topic": "Mixture of experts",
+    }
+    first = {**STEPS, "concepts": [moe]}
+    llm = StreamingLLM(reply("Routers.", first), reply("Experts.", STEPS))
+    convo = Conversation(store, HarnessResponder(llm), memory=mem)
+    collect(convo, run_input(thread="a", message="How does MoE routing work?"))
+    # The next answer is told the topics in use, to put its ideas under them.
+    collect(convo, run_input(thread="b", message="What are experts?"))
+    assert json.loads(llm.calls[1]["messages"][0]["content"])["TOPICS"] == ["Mixture of experts"]
+    # Its other names came through the reply too: a search by one finds it.
+    assert [k["name"] for k in mem.named("top-k")] == ["MoE routing"]
+    # Set once: a later answer's topic for the same idea doesn't move it.
+    asyncio.run(mem.record("b", "/turns/0", "asked", [{**moe, "topic": "Routing"}]))
+    assert [k["topic"] for k in mem.known()] == ["Mixture of experts"]
+    assert mem.topic_names() == ["Mixture of experts"]
+
+
+def test_topics_come_from_labels_and_unlabeled_ideas_join_the_closest() -> None:
+    from interactloop.memory import by_topic
+
+    def idea(deg, topic=None):
+        rad = math.radians(deg)
+        return {"topic": topic, "vector": [math.cos(rad), math.sin(rad)]}
+
+    known = [
+        idea(0, "Mixture of experts"),
+        idea(80, "mixture of  Experts"),  # the same label, however written: one topic
+        idea(10),  # no label: joins the one it averages closest to (0.6 here)
+        idea(170, "Sandboxing"),
+        idea(260),  # close to no labeled topic, nor to the next: on its own
+        idea(350, None),  # close to MoE's 0° idea alone, but not on average: by meaning
+        {"topic": None, "vector": None},
+    ]
+    got = sorted(((label or "", sorted(m)) for label, m in by_topic(known, 0.55)))
+    assert got == [
+        ("", [4]),
+        ("", [5]),
+        ("", [6]),
+        ("Mixture of experts", [0, 1, 2]),
+        ("Sandboxing", [3]),
+    ]
+    assert sorted(m for _, m in by_topic(known, None)) == [[0, 1], [2], [3], [4], [5], [6]]
 
 
 def test_memory_failing_never_fails_the_answer(db) -> None:
@@ -192,6 +244,9 @@ def test_memory_failing_never_fails_the_answer(db) -> None:
             raise RuntimeError("disk on fire")
 
         async def record(self, *a, **kw):
+            raise RuntimeError("disk on fire")
+
+        def topic_names(self, limit=40):
             raise RuntimeError("disk on fire")
 
     store = ThreadStore(db)

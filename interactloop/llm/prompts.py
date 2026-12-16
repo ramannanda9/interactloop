@@ -61,7 +61,8 @@ Format, exactly:
   "commands": ["<optional, only when told you can: commands to suggest>"],
   "followups": ["0-3 natural next questions, under 9 words each"],
   "concepts": [{{"name": "short noun phrase", "summary": "one plain sentence",
-                "aka": ["<other names it goes by: acronym or full form, synonyms>"]}}],
+                "aka": ["<other names it goes by: acronym or full form, synonyms>"],
+                "topic": "<the broad subject it belongs to, 1-4 words: one from TOPICS when it fits>"}}],
   "built_on": ["<only with FAMILIAR: the concepts from it this reply builds on>"]}}
 
 Choosing the reply:
