@@ -1,7 +1,11 @@
 """Recall: what earlier conversations said, for "what did we say about X last week?".
 
-The lookup agent's `recall` tool asks this. It finds, in conversations other than the open
-one:
+A question that refers back ("what did we say about MoE last week?") is answered from
+here without any model call: `from_question` reads the dates in it ("last week",
+"yesterday", "3 days ago") and what it's about (the rest of the words) on this machine, and
+the places found go to the answer as sources. When the lookup agent runs anyway (the web or
+the folder is on), its `recall` tool asks `find` the same way. Either finds, in
+conversations other than the open one:
 
 - places where a remembered idea matching what it was about came up (by name, other name or
   meaning, as the memory finds them), each with what was asked there and what the answer
@@ -45,9 +49,181 @@ _REFERS_BACK = re.compile(
 )
 
 
+# Times in a question, read here: they become the dates looked in, and aren't what it's about.
+_NUM = r"(?:\d+|a|an|one|two|three|four|five|six|a\s+couple(?:\s+of)?|a\s+few)"
+_WHEN = re.compile(
+    r"\b(?:"
+    r"(?:in\s+|over\s+|during\s+|from\s+)?(?:the\s+)?(?:last|past|this|previous)\s+(?:"
+    + _NUM
+    + r"\s+)?(?:days?|weeks?|months?|years?|morning|afternoon|evening)"
+    r"|" + _NUM + r"\s+(?:days?|weeks?|months?)\s+ago"
+    r"|yesterday|today|tonight|the\s+other\s+day|earlier(?:\s+today)?|recently|before"
+    r")\b",
+    re.IGNORECASE,
+)
+# Words that ask, rather than say what about: left out of what's searched for.
+_FILLER = {
+    "what",
+    "which",
+    "when",
+    "where",
+    "how",
+    "why",
+    "who",
+    "did",
+    "do",
+    "does",
+    "we",
+    "you",
+    "i",
+    "me",
+    "us",
+    "our",
+    "my",
+    "your",
+    "say",
+    "said",
+    "says",
+    "talk",
+    "talked",
+    "talking",
+    "about",
+    "the",
+    "a",
+    "an",
+    "of",
+    "on",
+    "in",
+    "at",
+    "to",
+    "for",
+    "and",
+    "or",
+    "with",
+    "is",
+    "was",
+    "were",
+    "be",
+    "been",
+    "it",
+    "that",
+    "this",
+    "these",
+    "those",
+    "there",
+    "remind",
+    "recap",
+    "tell",
+    "told",
+    "again",
+    "discuss",
+    "discussed",
+    "cover",
+    "covered",
+    "go",
+    "went",
+    "over",
+    "look",
+    "looked",
+    "explain",
+    "explained",
+    "show",
+    "showed",
+    "shown",
+    "mention",
+    "mentioned",
+    "learn",
+    "learned",
+    "learnt",
+    "ask",
+    "asked",
+    "have",
+    "had",
+    "has",
+    "can",
+    "could",
+    "would",
+    "please",
+    "things",
+    "thing",
+    "stuff",
+    "everything",
+    "anything",
+    "something",
+    "so",
+    "far",
+    "back",
+    "up",
+    "just",
+}
+DAY = 86400.0
+
+
 def refers_back(text: str) -> bool:
     """Whether a question points back at earlier conversations ("what did we say…")."""
     return bool(_REFERS_BACK.search(text or ""))
+
+
+def topic_of(question: str) -> str:
+    """What a question that refers back is about: its words without the times and the
+    asking. "What did we say about MoE routing last week?" → "moe routing"."""
+    text = _REFERS_BACK.sub(" ", _WHEN.sub(" ", question or ""))
+    return " ".join(w for w in normalize(text).split() if w not in _FILLER)
+
+
+def window(question: str, now: float) -> tuple[float | None, float | None]:
+    """The dates a question means, as (since, until) in unix seconds (until exclusive),
+    read here: "yesterday", "last week" (the week before this one, from Monday), "this
+    month", "the past 3 days", "2 weeks ago", "the other day", "recently". (None, None)
+    when it names none."""
+    q = (question or "").lower()
+    t = time.localtime(now)
+
+    def midnight(days: int = 0, month: int = 0, mday: int | None = None) -> float:
+        d = t.tm_mday if mday is None else mday
+        return time.mktime((t.tm_year, t.tm_mon + month, d + days, 0, 0, 0, 0, 0, -1))
+
+    def count(text: str) -> int:
+        text = text.strip()
+        words = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
+        words |= {"six": 6, "a few": 3, "a couple": 2, "a couple of": 2}
+        return int(text) if text.isdigit() else words.get(re.sub(r"\s+", " ", text), 1)
+
+    unit = {"day": DAY, "week": 7 * DAY, "month": 30 * DAY, "year": 365 * DAY}
+    if m := re.search(_NUM + r"\s+(day|week|month)s?\s+ago", q):
+        n, u = count(m.group(0).rsplit(" ", 2)[0]), unit[m.group(1)]
+        if "few" in m.group(0):
+            return now - 7 * u, now - u
+        return now - (n + 1) * u, now - max(n - 1, 0) * u
+    if m := re.search(r"\b(?:last|past|previous)\s+(" + _NUM + r")\s+(day|week|month|year)s?", q):
+        return now - count(m.group(1)) * unit[m.group(2)], None
+    if "yesterday" in q:
+        return midnight(-1), midnight()
+    if re.search(r"\b(?:today|tonight|this\s+(?:morning|afternoon|evening))\b", q):
+        return midnight(), None
+    monday = midnight(-t.tm_wday)
+    if re.search(r"\b(?:last|previous)\s+week\b", q):
+        return monday - 7 * DAY, monday
+    if re.search(r"\bpast\s+week\b", q):
+        return now - 7 * DAY, None
+    if re.search(r"\bthis\s+week\b", q):
+        return monday, None
+    if re.search(r"\b(?:last|previous)\s+month\b", q):
+        return midnight(month=-1, mday=1), midnight(mday=1)
+    if re.search(r"\b(?:this|past)\s+month\b", q):
+        return midnight(mday=1) if "this" in q else now - 30 * DAY, None
+    if re.search(r"\bthe\s+other\s+day\b", q):
+        return now - 7 * DAY, midnight()
+    if re.search(r"\brecently\b", q):
+        return now - 14 * DAY, None
+    if re.search(r"\b(?:last|previous)\s+year\b", q):
+        return (
+            time.mktime((t.tm_year - 1, 1, 1, 0, 0, 0, 0, 0, -1)),
+            time.mktime((t.tm_year, 1, 1, 0, 0, 0, 0, 0, -1)),
+        )
+    if re.search(r"\bthis\s+year\b", q):
+        return time.mktime((t.tm_year, 1, 1, 0, 0, 0, 0, 0, -1)), None
+    return None, None
 
 
 def day(ts: float) -> str:
@@ -69,6 +245,15 @@ class Recall:
         """Whether the question refers back to earlier conversations: enough to look back
         when nothing else would be looked up."""
         return refers_back(question)
+
+    async def from_question(self, question: str) -> list[dict[str, Any]]:
+        """Places for a question that refers back, read without a model: its dates and what
+        it's about from its own words. Neither ("what did we talk about?"): the past week."""
+        since, until = window(question, self._now())
+        about = topic_of(question)
+        if not about and since is None and until is None:
+            since = self._now() - 7 * DAY
+        return await self.find(about, since, until)
 
     async def find(
         self, about: str = "", since: float | None = None, until: float | None = None

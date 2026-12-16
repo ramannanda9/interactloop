@@ -970,18 +970,15 @@ class RecallLLM:
 @pytest.fixture(scope="module")
 def recall_server(tmp_path_factory):
     from interactloop.memory import Memory
-    from tests.test_search import ReactLLM, act, finish
 
     db = tmp_path_factory.mktemp("e2e-recall") / "e2e.db"
     store = ThreadStore(db)
-    agent = ReactLLM(act("recall", about="compound interest"), finish("Found it [1]."))
-    responder = HarnessResponder(RecallLLM(), search_llm=agent)
+    responder = HarnessResponder(RecallLLM())  # recalled on this machine: no lookup model
     yield from _serve(Conversation(store, responder, memory=Memory(db)), None)
     store.close()
 
 
 def test_a_recalled_conversation_opens_where_it_was_said(recall_server) -> None:
-    pytest.importorskip("agents.base")  # the lookup agent runs on agent-harness
     for pg in _browse(recall_server[0]):
         ask(pg, "What is compound interest?")
         pg.click(".sidebar .newbtn")

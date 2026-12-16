@@ -113,16 +113,32 @@ class SearchAgent:
                 page = await self._open(url, got, _focus(payload))
                 if page is not None:
                     got.sources.append({**page, "read": "yes"})
-        # Earlier conversations alone are a reason to look only when the question refers
-        # back to them; when it looks anyway, it may recall too.
-        back = recall is not None and recall.asked_for(str(payload.get("QUESTION") or ""))
-        if search or files is not None or back:
+        question = str(payload.get("QUESTION") or "")
+        if search or files is not None:  # the agent looks; it may recall too
             if not has_harness():
                 got.notes.append("looking things up needs agent-harness, which isn't installed")
             else:
                 async for status in self._look(payload, got, search, files, recall):
                     yield "status", status
+        elif recall is not None and recall.asked_for(question):
+            # Only earlier conversations: read here, no model call (interactloop.recall).
+            yield "status", "Looking back at your earlier conversations…"
+            await self._recall(recall, question, got)
         yield "done", got
+
+    async def _recall(self, recall: Any, question: str, got: Gathered) -> None:
+        """Places in earlier conversations the question refers back to, as sources."""
+        try:
+            places = await recall.from_question(question)
+        except Exception as exc:  # noqa: BLE001 — nothing recalled is a note, not a failure
+            log.warning("recall failed: %r", exc)
+            places = []
+        for p in places:
+            got.sources.append(
+                {"url": "", "title": p["title"], "content": p["content"], "place": p["place"]}
+            )
+        if not places:
+            got.notes.append("nothing in their earlier conversations matched")
 
     async def _look(
         self,

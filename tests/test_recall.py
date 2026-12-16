@@ -9,10 +9,11 @@ import time
 import pytest
 
 from interactloop.conversation import Conversation, ThreadStore
+from interactloop.files import LocalFiles
 from interactloop.llm import HarnessResponder
 from interactloop.llm.lookup_agent import RecallTool, Trail
 from interactloop.memory import Memory
-from interactloop.recall import Recall, refers_back
+from interactloop.recall import Recall, refers_back, topic_of, window
 from tests.test_loop import STEPS, StreamingLLM, collect, deltas, reply, run_input
 from tests.test_search import ReactLLM, act, finish, needs_harness
 
@@ -116,22 +117,19 @@ def test_the_tool_numbers_places_once_and_stops_at_its_budget(tmp_path) -> None:
     assert asyncio.run(RecallTool(None, Trail(sources=[])).execute()).startswith("error")
 
 
-@needs_harness
 def test_a_question_about_earlier_conversations_is_answered_from_them(tmp_path) -> None:
     store, mem, clock = _history(tmp_path)
-    agent = ReactLLM(
-        act("recall", about="compound interest", since="2026-11-24", until="2026-12-06"),
-        finish("They asked what compound interest is on 1 Dec [1]."),
-    )
+    agent = ReactLLM()  # any call would fail: recalled without a model
     answer = StreamingLLM(reply("On 1 Dec we went through interest on interest [1].", STEPS))
     convo = Conversation(store, HarnessResponder(answer, search_llm=agent), clock=clock, memory=mem)
     events = collect(
         convo, run_input(thread="now", message="What did we say about compound interest?")
     )
-    assert "Their earlier conversations here" in agent.systems[0]
+    assert agent.calls == []
     statuses = [d["value"] for d in deltas(events) if d["path"].endswith("/status")]
-    assert statuses == ["Looking back for “compound interest”…"]
+    assert statuses == ["Looking back at your earlier conversations…"]
     sent = json.loads(answer.calls[0]["messages"][0]["content"])
+    assert len(answer.calls) == 1  # the answer is the only call
     assert sent["SOURCES"][0]["title"] == "What is compound interest? · 1 Dec 2026"
     assert "Answered: It's interest on interest." in sent["SOURCES"][0]["content"]
     assert "place" not in sent["SOURCES"][0] and "url" not in sent["SOURCES"][0]
@@ -145,6 +143,76 @@ def test_a_question_about_earlier_conversations_is_answered_from_them(tmp_path) 
             "place": {"thread": "money", "path": "/turns/0", "title": "What is compound interest?"},
         }
     ]
+
+    # Dates in the question, read here: nothing then, and the answer is told so.
+    answer = StreamingLLM(reply("I couldn't find it.", STEPS))
+    convo = Conversation(store, HarnessResponder(answer, search_llm=agent), clock=clock, memory=mem)
+    collect(
+        convo, run_input(thread="now", message="What did we say about compound interest yesterday?")
+    )
+    sent = json.loads(answer.calls[0]["messages"][0]["content"])
+    assert "SOURCES" not in sent
+    assert sent["SOURCE_NOTES"] == ["nothing in their earlier conversations matched"]
+
+
+@needs_harness
+def test_when_the_agent_looks_anyway_it_can_recall(tmp_path) -> None:
+    store, mem, clock = _history(tmp_path)
+    (tmp_path / "proj").mkdir()
+    (tmp_path / "proj" / "README.md").write_text("# demo\n")
+    agent = ReactLLM(
+        act("recall", about="compound interest", since="2026-11-24", until="2026-12-06"),
+        finish("They asked what compound interest is on 1 Dec [1]."),
+    )
+    answer = StreamingLLM(reply("On 1 Dec [1].", STEPS))
+    responder = HarnessResponder(answer, search_llm=agent, files=LocalFiles(tmp_path / "proj"))
+    events = collect(
+        Conversation(store, responder, clock=clock, memory=mem),
+        run_input(thread="now", message="What did we say about compound interest?"),
+    )
+    assert "Their earlier conversations here" in agent.systems[0]
+    statuses = [d["value"] for d in deltas(events) if d["path"].endswith("/status")]
+    assert statuses == ["Looking back for “compound interest”…"]
+    turn = deltas(events)[-1]["value"]
+    assert turn["sources"][0]["place"]["thread"] == "money"
+
+
+NOW = time.mktime(time.strptime("2026-12-16 15:00", "%Y-%m-%d %H:%M"))  # a Wednesday
+
+
+def _at(text: str) -> float:
+    return time.mktime(time.strptime(text, "%Y-%m-%d %H:%M"))
+
+
+@pytest.mark.parametrize(
+    "question, since, until",
+    [
+        ("What did we say about MoE last week?", "2026-12-07 00:00", "2026-12-14 00:00"),
+        ("recap yesterday", "2026-12-15 00:00", "2026-12-16 00:00"),
+        ("that chart 3 days ago", "2026-12-12 15:00", "2026-12-14 15:00"),
+        ("in the past 2 weeks", "2026-12-02 15:00", None),
+        ("what did we cover this week", "2026-12-14 00:00", None),
+        ("last month", "2026-11-01 00:00", "2026-12-01 00:00"),
+        ("the other day", "2026-12-09 15:00", "2026-12-16 00:00"),
+        ("remind me about compound interest", None, None),
+    ],
+)
+def test_dates_in_a_question_are_read_here(question, since, until) -> None:
+    got = window(question, NOW)
+    assert got == (since and _at(since), until and _at(until))
+
+
+@pytest.mark.parametrize(
+    "question, about",
+    [
+        ("What did we say about MoE routing last week?", "moe routing"),
+        ("remind me what you told me about compound interest", "compound interest"),
+        ("recap what we covered yesterday", ""),
+        ("what did we talk about?", ""),
+    ],
+)
+def test_what_a_question_is_about_leaves_out_the_asking(question, about) -> None:
+    assert topic_of(question) == about
 
 
 def test_nothing_is_looked_back_at_unless_asked_or_without_the_memory(tmp_path) -> None:
