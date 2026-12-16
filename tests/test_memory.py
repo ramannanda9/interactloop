@@ -550,3 +550,36 @@ def test_a_step_never_shows_what_its_answer_did_not_say() -> None:
         "#p1",
     )
     assert closest(texts, "vaccines train antibodies") == ("", "")  # nothing close: nothing
+
+
+def test_the_ideas_overview_puts_explored_ideas_first_newest_first(db) -> None:
+    from fastapi.testclient import TestClient
+
+    from interactloop.app.server import create_app
+
+    store = ThreadStore(db)
+    for n, tid in enumerate("abc"):
+        store.put(tid, {"turns": [], "opened": []}, now=float(n))
+    ticks = iter(range(1_765_000_000, 1_765_000_100))
+    mem = Memory(db, clock=lambda: float(next(ticks)))
+    ci = {"name": "compound interest", "summary": "interest on interest"}
+    asyncio.run(mem.record("a", "/turns/0", "asked", [ci, {"name": "APR"}]))
+    asyncio.run(mem.record("a", "/turns/0/view/items/0/more/0", "deeper", [ci]))
+    asyncio.run(mem.record("b", "/turns/0", "asked", [ci]))
+    asyncio.run(mem.record("b", "/turns/0", "asked", [ci]))  # the same place again
+    asyncio.run(mem.record("c", "/turns/0", "asked", [{"name": "antigen"}]))  # newest
+
+    client = TestClient(
+        create_app(Conversation(store, None, memory=mem)), base_url="http://127.0.0.1"
+    )
+    got = client.get("/api/memory/ideas").json()
+    rows = [(i["concept"], i["explored"], i["places"], i["conversations"]) for i in got]
+    assert rows == [
+        ("compound interest", True, 3, 2),  # explored further: first
+        ("antigen", False, 1, 1),  # then those that only came up, newest first
+        ("APR", False, 1, 1),
+    ]
+    assert got[0]["summary"] == "interest on interest"
+    store.delete("b", now=2.0)  # a deleted conversation no longer counts
+    assert client.get("/api/memory/ideas").json()[0]["places"] == 2
+    assert client.get("/api/memory/ideas").json()[0]["conversations"] == 1

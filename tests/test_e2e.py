@@ -827,8 +827,24 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         chip = pg.locator(".builds-on .idea-chip")
         assert "compound interest" in chip.inner_text()
 
-        # The map: both conversations, newest first, linked by the idea the second built on.
+        # The map opens on the ideas: one row each, with where and when it came up.
         pg.get_by_role("button", name="Map").click()
+        panel = pg.locator("aside.explore")
+        row = panel.locator(".ideas li").first
+        row.wait_for()
+        assert panel.locator(".ideas-head").all_inner_texts() == ["EXPLORED FURTHER"]
+        assert row.locator(".idea-name").inner_text() == "compound interest"
+        assert row.locator(".meta").inner_text().startswith("4 places · 2 conversations · ")
+        assert row.locator(".sum-text").inner_text() == "interest on interest"
+        row.locator(".idea-row").click()  # its trail, and back to the ideas
+        pg.wait_for_function(
+            "() => document.querySelector('aside.explore h2')?.textContent === 'compound interest'"
+        )
+        panel.get_by_role("button", name="Back to the map").click()
+        row.wait_for()
+
+        # Conversations: both, newest first, linked by the idea the second built on.
+        panel.get_by_role("tab", name="Conversations").click()
         convs = pg.locator(".convmap > ol > li")
         convs.nth(1).wait_for()
         assert convs.locator(".conv-title").all_inner_texts() == [
@@ -892,7 +908,7 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         pg.click(".sidebar .newbtn")
         pg.wait_for_selector(".hello")
         ask(pg, "Why save early?")
-        pg.get_by_role("button", name="Map").click()
+        pg.get_by_role("button", name="Map").click()  # still on conversations, as left
         convs = pg.locator(".convmap > ol > li")
         convs.nth(2).wait_for()
         assert convs.locator(".conv-title").all_inner_texts() == [

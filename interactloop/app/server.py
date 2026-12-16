@@ -154,6 +154,11 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
             step.update(describe_place(state, step["path"]))
         return steps
 
+    @app.get("/api/memory/ideas")
+    async def ideas() -> list[dict]:
+        """Every idea remembered: the broad view of what was explored."""
+        return convo.memory.overview() if convo.memory is not None else []
+
     @app.get("/api/memory/topic")
     async def topic(q: str = "") -> dict:
         """Where `q` was explored: each place an idea matching it was explained, opened or

@@ -203,6 +203,19 @@ export interface Explored {
 /** The side panel: everything explored (across conversations), or where one idea came up. */
 export type Explore = { kind: "map" } | { kind: "trail"; id: string; concept: string };
 
+/** One idea in the broad view, from /api/memory/ideas. */
+export interface IdeaRow {
+  id: string;
+  concept: string;
+  summary: string;
+  places: number;
+  conversations: number;
+  last: number;
+  last_in: string;
+  /** Opened, gone deeper into, or explained on request; else it only came up. */
+  explored: boolean;
+}
+
 /** Where an idea matching a search came up, from /api/memory/search. */
 export type Found = Place & { id: string; concept: string };
 

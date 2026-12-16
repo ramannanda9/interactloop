@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { arcs, countQuestions, marker, questionTree, type MapNode } from "../lib/explore";
 import { useLoop } from "../loop";
-import type { Explored, ThreadState, Topic, TopicStep, Trail, TrailStep } from "../types";
+import type { Explored, IdeaRow, ThreadState, Topic, TopicStep, Trail, TrailStep } from "../types";
 import { day } from "./Answer";
 
 const WIDE = "(min-width: 900px)";
@@ -13,6 +13,10 @@ export function ExplorePanel() {
   const e = loop.explore;
   const q = useDebounced(loop.search.trim(), 250);
   const topic = e?.kind === "map" && loop.memory && q.length >= 2;
+  // Which view of everything: kept while the panel comes and goes, and on the way back
+  // from an idea's trail. Ideas need the memory; without it there are only conversations.
+  const [tab, setTab] = useState<"ideas" | "conversations">("ideas");
+  const view = loop.memory ? tab : "conversations";
   useEffect(() => {
     if (!e) return;
     const onKey = (ev: KeyboardEvent) => ev.key === "Escape" && loop.showExplore(null);
@@ -38,14 +42,92 @@ export function ExplorePanel() {
           ×
         </button>
       </div>
+      {e.kind === "map" && !topic && loop.memory && (
+        <div className="explore-tabs" role="tablist">
+          {(["ideas", "conversations"] as const).map((t) => (
+            <button key={t} role="tab" aria-selected={view === t} onClick={() => setTab(t)}>
+              {t === "ideas" ? "Ideas" : "Conversations"}
+            </button>
+          ))}
+        </div>
+      )}
       {topic ? (
         <TopicTimeline key={q} q={q} onGo={leave} />
       ) : e.kind === "map" ? (
-        <AllConversations onGo={leave} />
+        view === "ideas" ? (
+          <IdeasOverview />
+        ) : (
+          <AllConversations onGo={leave} />
+        )
       ) : (
         <IdeaTrail key={e.id} id={e.id} onGo={leave} />
       )}
     </aside>
+  );
+}
+
+/** Every idea remembered, one row each: those explored further first, then those that
+ * only came up, newest first. Each opens its trail. */
+function IdeasOverview() {
+  const loop = useLoop();
+  const [ideas, setIdeas] = useState<IdeaRow[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const ctl = new AbortController();
+    fetch("/api/memory/ideas", { signal: ctl.signal })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`Error ${r.status}`))))
+      .then((d: IdeaRow[]) => (setIdeas(d), setError(null)))
+      .catch((e: Error) => e.name !== "AbortError" && setError(e.message));
+    return () => ctl.abort();
+  }, [loop.threads]);
+  if (error) return <p className="explore-sub">Couldn't load the ideas: {error}</p>;
+  if (!ideas) return <p className="explore-sub">Loading…</p>;
+  if (!ideas.length) return <p className="explore-sub">No ideas yet: they're remembered as you ask.</p>;
+  const further = ideas.filter((i) => i.explored);
+  const rest = ideas.filter((i) => !i.explored);
+  const list = (rows: IdeaRow[]) => (
+    <ul className="ideas">
+      {rows.map((i) => (
+        <li key={i.id}>
+          <button
+            className="idea-row"
+            title="Where this idea came up over time"
+            onClick={() => loop.showExplore({ kind: "trail", id: i.id, concept: i.concept })}
+          >
+            <span className="idea-name">{i.concept}</span>
+            <span className="meta">
+              {i.places} {i.places === 1 ? "place" : "places"}
+              {i.conversations > 1 && <> · {i.conversations} conversations</>} · {when(i.last)}
+            </span>
+          </button>
+          {i.summary && (
+            <div className="idea-sum">
+              <span className="sum-tag">Summary</span>
+              <span className="sum-text">{i.summary}</span>
+            </div>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <>
+      <p className="explore-sub">
+        {ideas.length} {ideas.length === 1 ? "idea" : "ideas"}. Open one to see where it came up.
+      </p>
+      {!!further.length && (
+        <>
+          <h3 className="ideas-head">Explored further</h3>
+          {list(further)}
+        </>
+      )}
+      {!!rest.length && (
+        <>
+          <h3 className="ideas-head">Came up</h3>
+          {list(rest)}
+        </>
+      )}
+    </>
   );
 }
 

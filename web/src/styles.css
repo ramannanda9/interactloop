@@ -361,6 +361,27 @@
   .link-idea:hover, .link-from:hover:not(:disabled) { color: var(--accent); text-decoration-color: currentColor; }
   .convmap .qtree { padding: 0 0 0 18px !important; }
   .step-ideas { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: -2px 0 4px 8px; }
+  .explore-tabs { display: flex; gap: 4px; padding: 8px 16px 0; }
+  .explore-tabs button {
+    font: inherit; font-size: 13px; padding: 4px 10px; border-radius: 6px;
+    border: 1px solid transparent; background: none; color: var(--muted); cursor: pointer;
+  }
+  .explore-tabs button[aria-selected="true"] { color: var(--ink); border-color: var(--line); background: var(--surface); }
+  .ideas-head {
+    font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
+    margin: 14px 16px 4px; font-weight: 600;
+  }
+  .ideas { list-style: none; margin: 0; padding: 0 8px; }
+  .ideas li { padding: 6px 8px; border-radius: 8px; }
+  .ideas li:hover { background: var(--bg); }
+  .idea-row {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 1px; width: 100%;
+    font: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; color: inherit;
+  }
+  .idea-name { font-size: 14px; font-weight: 500; }
+  .idea-row .meta { font-size: 12px; color: var(--muted); }
+  .explore-tabs + .explore-sub { margin-top: 6px; }
+  .ideas .idea-sum { margin-top: 3px; }
   .step-sums { display: flex; flex-direction: column; gap: 3px; margin: -2px 0 6px 8px; }
   .idea-sum { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
   .idea-sum .link-idea { margin-right: 6px; }

@@ -365,6 +365,34 @@ class Memory:
             if len(idea["places"]) > 1
         ]
 
+    def overview(self) -> list[dict[str, Any]]:
+        """Every idea, for a broad view of what was explored: those explored further
+        (opened, gone deeper into, explained on request) first, then those that only came
+        up; newest first within each. With how many places and conversations, and when
+        last."""
+        places = dict(
+            self._db.execute(
+                "SELECT e.concept_id, COUNT(DISTINCT e.thread_id || ' ' || e.path)"
+                " FROM memory_events e"
+                " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
+                " GROUP BY e.concept_id"
+            ).fetchall()
+        )
+        ideas = [
+            {
+                "id": k["id"],
+                "concept": k["name"],
+                "summary": k["summary"],
+                "places": places.get(k["id"], 0),
+                "conversations": len(k["places"]),
+                "last": k["last"],
+                "last_in": k["last_in"],
+                "explored": k["interest"] > 0,
+            }
+            for k in self.known()
+        ]
+        return sorted(ideas, key=lambda i: (not i["explored"], -i["last"]))
+
     def first_seen(self) -> dict[str, float]:
         """When each conversation first explained or opened a remembered idea."""
         rows = self._db.execute("SELECT thread_id, MIN(ts) FROM memory_events GROUP BY thread_id")
