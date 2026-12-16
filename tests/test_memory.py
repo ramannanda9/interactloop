@@ -359,16 +359,17 @@ def test_an_idea_has_a_trail_of_every_place_it_came_up(db) -> None:
     trail = client.get(f"/api/memory/{hit['id']}/trail").json()
     assert trail["concept"] == "compound interest"
     steps = [(s["thread"], s["path"], s["kinds"], s["asked"], s["under"]) for s in trail["steps"]]
-    assert steps == [
-        ("a", "/turns/0", ["asked"], "What is compound interest?", ""),
-        ("a", item, ["opened"], "Compound interest", ""),
-        ("a", f"{item}/more/0", ["deeper"], "Why does it speed up?", "Compound interest"),
+    assert steps == [  # newest first
         ("b", "/turns/0", ["asked"], "How do loans grow?", ""),
+        ("a", f"{item}/more/0", ["deeper"], "Why does it speed up?", "Compound interest"),
+        ("a", item, ["opened"], "Compound interest", ""),
+        ("a", "/turns/0", ["asked"], "What is compound interest?", ""),
     ]
-    assert [s["start"] for s in trail["steps"]] == ["What is compound interest?"] * 3 + [
-        "How do loans grow?"
-    ]
-    assert [s["at"] for s in trail["steps"]] == sorted(s["at"] for s in trail["steps"])
+    assert [s["start"] for s in trail["steps"]] == ["How do loans grow?"] + [
+        "What is compound interest?"
+    ] * 3
+    ats = [s["at"] for s in trail["steps"]]
+    assert ats == sorted(ats, reverse=True)
 
     store.delete("b", now=clock())  # a deleted conversation leaves the trail at once
     assert [s["thread"] for s in client.get(f"/api/memory/{hit['id']}/trail").json()["steps"]] == [
@@ -403,7 +404,7 @@ def test_the_map_links_conversations_through_their_ideas(db) -> None:
         create_app(convo, "fake:model", clock=lambda: 1_765_000_500.0), base_url="http://127.0.0.1"
     )
     got = client.get("/api/explored").json()
-    assert [c["thread"] for c in got["conversations"]] == ["a", "b", "c", "d"]  # as started
+    assert [c["thread"] for c in got["conversations"]] == ["d", "c", "b", "a"]  # newest first
     assert [c["questions"] for c in got["conversations"]] == [1, 1, 1, 1]
     links = [(x["kind"], x["from"], x["to"], x["concept"]) for x in got["links"]]
     assert links == [
@@ -484,7 +485,9 @@ def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
         (s["thread"], s["path"], s["kinds"], sorted(i["concept"] for i in s["ideas"]), s["excerpt"])
         for s in got["steps"]
     ]
-    assert steps == [  # by conversation, then place; each led by what it said about it
+    # Newest first (the reverse of conversation, then place in it); each led by what it
+    # said about the topic.
+    assert steps[::-1] == [
         (
             "a",
             "/turns/0",
@@ -498,14 +501,14 @@ def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
         ("c", "/turns/1", ["asked"], ["compound interest"], "Unlike interest, it fades."),
         ("d", "/turns/0", ["asked"], ["compound interest"], "Card interest is high."),
     ]  # fmt: skip — and not "e": mentioning a word isn't exploring it
-    assert [s["focus"] for s in got["steps"]] == [  # straight to what says it
+    assert [s["focus"] for s in got["steps"]][::-1] == [  # straight to what says it
         "/turns/0",
         "/turns/0",
         "/turns/1",
         "/turns/1/view/items/1",
         "/turns/0#p1",
     ]
-    assert got["steps"][3]["asked"] == "Last?"
+    assert got["steps"][1]["asked"] == "Last?"
     assert client.get("/api/memory/topic", params={"q": " "}).json()["steps"] == []
     assert client.get("/api/memory/topic", params={"q": "zebra"}).json()["steps"] == []
     # Ideas match by name as you type, as the sidebar's search does.

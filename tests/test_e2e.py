@@ -827,24 +827,24 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         chip = pg.locator(".builds-on .idea-chip")
         assert "compound interest" in chip.inner_text()
 
-        # The map: both conversations, linked by the idea the second built on.
+        # The map: both conversations, newest first, linked by the idea the second built on.
         pg.get_by_role("button", name="Map").click()
         convs = pg.locator(".convmap > ol > li")
         convs.nth(1).wait_for()
         assert convs.locator(".conv-title").all_inner_texts() == [
-            "What is compound interest?",
             "How does compound interest affect loans?",
+            "What is compound interest?",
         ]
         assert (
             "2 conversations, 3 questions, 1 link through shared ideas"
             in pg.locator("aside.explore .explore-sub").first.inner_text()
         )
         assert pg.locator(".convlines path.built_on").count() == 1
-        link = convs.nth(1).locator(".conv-links li")
+        link = convs.nth(0).locator(".conv-links li")
         assert link.inner_text() == "Built on compound interest from What is compound interest?"
-        convs.nth(0).locator(".conv-toggle").click()  # unfold the other one: its questions
-        convs.nth(0).locator(".qtree .qnode").first.wait_for()
-        assert convs.nth(0).locator(".qtree > li > ol .q").inner_text() == (
+        convs.nth(1).locator(".conv-toggle").click()  # unfold the other one: its questions
+        convs.nth(1).locator(".qtree .qnode").first.wait_for()
+        assert convs.nth(1).locator(".qtree > li > ol .q").inner_text() == (
             "Deeper into Compound interest"
         )
         pg.keyboard.press("Escape")
@@ -855,8 +855,10 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         assert panel.locator("h2").inner_text() == "compound interest"
         panel.locator(".trail li").nth(3).wait_for()
         assert "Interest on interest. Came up 4 times in 2 conversations" in panel.inner_text()
-        steps = panel.locator(".trail li")
-        assert steps.nth(0).locator(".trail-thread").inner_text() == "What is compound interest?"
+        steps = panel.locator(".trail li")  # newest first
+        assert steps.nth(0).locator(".trail-thread").inner_text() == (
+            "How does compound interest affect loans?"
+        )
         got = [
             (
                 steps.nth(i).locator(".q").inner_text(),
@@ -865,29 +867,27 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
             for i in range(4)
         ]
         assert [q for q, _ in got] == [
-            "What is compound interest?",
-            "Compound interest",  # the item opened
-            "Deeper into Compound interest",
             "How does compound interest affect loans?",
+            "Deeper into Compound interest",
+            "Compound interest",  # the item opened
+            "What is compound interest?",
         ]
         assert [m.split(" · ")[0] for _, m in got] == [
             "explained",
-            "opened",
             "went deeper",
+            "opened",
             "explained",
         ]
-        assert steps.nth(3).locator(".trail-thread").inner_text() == (
-            "How does compound interest affect loans?"
-        )
+        assert steps.nth(1).locator(".trail-thread").inner_text() == "What is compound interest?"
 
-        steps.nth(0).locator(".qnode").click()  # opens the first conversation there
+        steps.nth(3).locator(".qnode").click()  # opens the first conversation there
         pg.wait_for_function(
             "() => document.querySelector('.sidebar li.on .open')?.textContent"
             " === 'What is compound interest?'"
         )
 
-        # A third conversation, seconds later: the map keeps the order they started in
-        # and shows the idea coming up again as a dashed link.
+        # A third conversation, seconds later: newest first on the map, with the idea
+        # coming up again as a dashed link.
         pg.keyboard.press("Escape")
         pg.click(".sidebar .newbtn")
         pg.wait_for_selector(".hello")
@@ -896,16 +896,16 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         convs = pg.locator(".convmap > ol > li")
         convs.nth(2).wait_for()
         assert convs.locator(".conv-title").all_inner_texts() == [
-            "What is compound interest?",
-            "How does compound interest affect loans?",
             "Why save early?",
+            "How does compound interest affect loans?",
+            "What is compound interest?",
         ]
         assert pg.locator(".convlines path.built_on").count() == 1
         assert pg.locator(".convlines path.shared").count() == 1
-        assert convs.nth(2).locator(".conv-links li").inner_text() == (
+        assert convs.nth(0).locator(".conv-links li").inner_text() == (
             "Also compound interest in How does compound interest affect loans?"
         )
-        convs.nth(2).locator(".link-idea").click()  # the idea's trail, from the map
+        convs.nth(0).locator(".link-idea").click()  # the idea's trail, from the map
         panel.locator(".trail li").nth(4).wait_for()
         panel.get_by_role("button", name="Back to the map").click()
         pg.locator(".convmap").wait_for()
@@ -924,8 +924,12 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         )
         panel.locator(".trail li").nth(4).wait_for()
         assert "5 places in 3 conversations, 1 remembered idea." in panel.inner_text()
-        first_step = panel.locator(".trail li").nth(0)
+        first_step = panel.locator(".trail li").nth(4)  # the oldest, last
         assert first_step.locator("mark").first.inner_text().lower() == "compound interest"
+        # The idea's summary is there too, marked as one, apart from what the answer said.
+        assert first_step.locator(".step-sums .sum-tag").inner_text().lower() == "summary"
+        assert first_step.locator(".step-sums .sum-text").inner_text() == "interest on interest"
+        assert first_step.locator(".qnode .sum-text").count() == 0
         # It goes to what said it: the item inside the answer, opened and flashed.
         first_step.locator(".qnode").click()
         pg.wait_for_function(

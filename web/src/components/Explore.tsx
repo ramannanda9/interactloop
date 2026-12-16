@@ -51,7 +51,7 @@ export function ExplorePanel() {
 
 const GUTTER_X = 30; // where the conversations' dots sit, in the map's gutter
 
-/** Every conversation, oldest first, with lines between those that share an idea (solid:
+/** Every conversation, newest first, with lines between those that share an idea (solid:
  * an answer built on it; dashed: it came up again). Each opens into its question tree. */
 function AllConversations({ onGo }: { onGo: () => void }) {
   const loop = useLoop();
@@ -265,7 +265,7 @@ function useDebounced<T>(value: T, ms: number): T {
 }
 
 /** Every place any idea matching the sidebar's search came up, across conversations,
- * oldest first: how a topic was explored over time. */
+ * newest first: how a topic was explored over time. */
 function TopicTimeline({ q, onGo }: { q: string; onGo: () => void }) {
   const loop = useLoop();
   const [topic, setTopic] = useState<Topic | null>(null);
@@ -354,17 +354,22 @@ function TopicItem({
         </span>
         {asked && s.excerpt && <span className="meta asked">asked: “{asked}”</span>}
       </button>
-      {many && !!s.ideas.length && (
-        <div className="step-ideas">
+      {s.ideas.some((i) => many || i.summary) && (
+        <div className="step-sums">
           {s.ideas.map((i) => (
-            <button
-              key={i.id}
-              className="link-idea"
-              title="Where this idea came up over time"
-              onClick={() => loop.showExplore({ kind: "trail", id: i.id, concept: i.concept })}
-            >
-              {i.concept}
-            </button>
+            <div key={i.id} className="idea-sum">
+              {i.summary && <span className="sum-tag">Summary</span>}
+              {many && (
+                <button
+                  className="link-idea"
+                  title="Where this idea came up over time"
+                  onClick={() => loop.showExplore({ kind: "trail", id: i.id, concept: i.concept })}
+                >
+                  {i.concept}
+                </button>
+              )}
+              {i.summary && <span className="sum-text">{i.summary}</span>}
+            </div>
           ))}
         </div>
       )}

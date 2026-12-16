@@ -106,7 +106,7 @@ def explored(store: Any, memory: Any, now: float) -> dict[str, Any]:
                         "at": b["at"],
                     }
                 )
-    conversations.sort(key=lambda c: (c["started"], c["updated"]))
+    conversations.sort(key=lambda c: (c["started"], c["updated"]), reverse=True)
     links.sort(key=lambda link: link["at"] or 0)
     return {"conversations": conversations, "links": links}
 
@@ -256,7 +256,10 @@ def topic(
         step["excerpt"] = text
         # Where to go: the paragraph or item inside the place that says it.
         step["focus"] = step["path"] + spot
-    steps.sort(key=lambda s: (started[s["thread"]], _position(order[s["thread"]], s["path"])))
+    steps.sort(
+        key=lambda s: (started[s["thread"]], _position(order[s["thread"]], s["path"])),
+        reverse=True,
+    )
     return steps[:MAX_TOPIC_STEPS]
 
 

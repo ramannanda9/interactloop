@@ -295,7 +295,7 @@ class Memory:
         return list(out.values())
 
     def trail(self, concept_id: str) -> dict[str, Any] | None:
-        """Every place an idea came up, oldest first, across conversations that still
+        """Every place an idea came up, newest first, across conversations that still
         exist: one step per place (an answer or item), with each kind of thing that
         happened there (explained, opened, went deeper). None for an unknown idea."""
         row = self._db.execute(
@@ -311,7 +311,7 @@ class Memory:
         }
 
     def steps(self, concept_ids: list[str]) -> list[dict[str, Any]]:
-        """Each place (an answer or item) where any of these ideas came up, oldest first,
+        """Each place (an answer or item) where any of these ideas came up, newest first,
         in conversations that still exist: what happened there (`kinds`) and which of the
         ideas (`ideas`: id, name and summary)."""
         if not concept_ids:
@@ -344,7 +344,7 @@ class Memory:
                 step["kinds"].append(kind)
             if all(i["id"] != cid for i in step["ideas"]):
                 step["ideas"].append({"id": cid, "concept": name, "summary": summary})
-        return sorted(steps.values(), key=lambda s: s["at"])
+        return sorted(steps.values(), key=lambda s: s["at"], reverse=True)
 
     def shared(self) -> list[dict[str, Any]]:
         """Ideas that came up in more than one conversation: each conversation's first
