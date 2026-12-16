@@ -64,7 +64,7 @@ _ITEM_LISTS = {"items", "rows", "children", "notes", "nodes", "edges", "points",
 
 class Responder(Protocol):
     def respond(
-        self, payload: dict[str, Any], web: bool = True, files: bool = True
+        self, payload: dict[str, Any], web: bool = True, files: bool = True, recall: Any = None
     ) -> AsyncIterator[tuple[str, Any]]: ...
 
 
@@ -215,7 +215,14 @@ class Conversation:
                     else "“!” runs a command in your project folder, which is off for this"
                     " conversation: turn it on with the folder button."
                 )
-            async for kind, value in self.responder.respond(payload, web=web, files=files):
+            recall = None
+            if self.memory is not None and not payload.get("COMMAND"):
+                from interactloop.recall import Recall  # it reads threads through this module
+
+                recall = Recall(self.store, self.memory, thread_id, self._now)
+            async for kind, value in self.responder.respond(
+                payload, web=web, files=files, recall=recall
+            ):
                 if kind == "say":
                     yield TextMessageContentEvent(
                         type=EventType.TEXT_MESSAGE_CONTENT, message_id=message_id, delta=value

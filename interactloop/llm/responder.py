@@ -126,7 +126,7 @@ class HarnessResponder:
         return self.search_model
 
     async def respond(
-        self, payload: dict[str, Any], web: bool = True, files: bool = True
+        self, payload: dict[str, Any], web: bool = True, files: bool = True, recall: Any = None
     ) -> AsyncIterator[tuple[str, Any]]:
         """Yields ("status", text)*, ("output", ran)? and ("say", text_delta)* as they
         happen, then exactly one ("answer", {say, view?, code?, followups, commands?, output?,
@@ -134,7 +134,9 @@ class HarnessResponder:
         `web=False` (the conversation's web toggle is off): nothing is fetched or searched.
         `files=False` (its folder toggle is off): no local file is read, no command run.
         payload["COMMAND"]: a command the person typed with "!"; it runs first, and the
-        answer explains its output (nothing else is looked up)."""
+        answer explains its output (nothing else is looked up).
+        `recall` (interactloop.recall.Recall, with the memory on): the agent may look back at
+        earlier conversations. It runs for that alone only when the question refers back."""
         folder = files and self.files is not None
         command = str(payload.get("COMMAND") or "")
         builtin = web and self.builtin and not command
@@ -154,10 +156,19 @@ class HarnessResponder:
                     "read": "yes",  # always listed: it's what they asked about
                 }
             )
-        elif folder or (web and (self.fetch or self.searcher is not None)):
-            # One agent, with the tools that are on: the web, the folder, or both.
+        elif (
+            folder
+            or (web and (self.fetch or self.searcher is not None))
+            or (recall is not None and recall.asked_for(str(payload.get("QUESTION") or "")))
+        ):
+            # One agent, with the tools that are on: the web, the folder, earlier
+            # conversations.
             async for kind, value in self.agent.run(
-                payload, search=not builtin, web=web, files=self.files if folder else None
+                payload,
+                search=not builtin,
+                web=web,
+                files=self.files if folder else None,
+                recall=recall,
             ):
                 if kind == "status":
                     yield "status", value
@@ -340,7 +351,8 @@ def _numbered_sources(
     say: str, answer: dict[str, Any], numbered: list[dict[str, str]]
 ) -> tuple[str, list[dict[str, Any]]]:
     """Sources = numbers the answer cites that exist, plus pages the person asked us to read.
-    A number that doesn't exist is dropped from the text instead of shown."""
+    A number that doesn't exist is dropped from the text instead of shown. An earlier
+    conversation keeps its `place`, so the page opens it there."""
     total = len(numbered)
     say = re.sub(
         r" ?\[(\d{1,2})\]", lambda m: m.group(0) if 1 <= int(m.group(1)) <= total else "", say
@@ -350,5 +362,6 @@ def _numbered_sources(
     keep = sorted(cited | {i + 1 for i, r in enumerate(numbered) if r.get("read")})
     return say, [
         {"n": n, "url": numbered[n - 1]["url"], "title": numbered[n - 1]["title"][:160]}
+        | ({"place": numbered[n - 1]["place"]} if numbered[n - 1].get("place") else {})
         for n in keep
     ]

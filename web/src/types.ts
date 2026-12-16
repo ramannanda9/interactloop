@@ -224,6 +224,8 @@ export interface Source {
   url: string;
   title: string;
   n?: number;
+  /** An earlier conversation of theirs (recalled): opened there, in the app. */
+  place?: { thread: string; path: string; title: string };
 }
 
 /** Since the server started, from /api/usage. */

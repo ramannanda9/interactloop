@@ -947,3 +947,51 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         pg.wait_for_function(
             "() => document.querySelector('aside.explore h2')?.textContent === 'What you\\'ve explored'"
         )
+
+
+class RecallLLM:
+    """Explains compound interest; asked what was said about it, cites the recalled place."""
+
+    async def stream_complete(self, system, messages, **kwargs):
+        payload = json.loads(messages[0]["content"])
+        if payload.get("SOURCES"):
+            say, answer = "On that day we went through interest on interest [1].", {}
+        else:
+            say = "It grows on itself."
+            answer = {
+                "concepts": [{"name": "compound interest", "summary": "interest on interest"}]
+            }
+        text = f"{say}\n{VIEW_MARKER}\n{json.dumps({'followups': [], **answer})}"
+        for i in range(0, len(text), 12):
+            await asyncio.sleep(0.005)
+            yield text[i : i + 12]
+
+
+@pytest.fixture(scope="module")
+def recall_server(tmp_path_factory):
+    from interactloop.memory import Memory
+    from tests.test_search import ReactLLM, act, finish
+
+    db = tmp_path_factory.mktemp("e2e-recall") / "e2e.db"
+    store = ThreadStore(db)
+    agent = ReactLLM(act("recall", about="compound interest"), finish("Found it [1]."))
+    responder = HarnessResponder(RecallLLM(), search_llm=agent)
+    yield from _serve(Conversation(store, responder, memory=Memory(db)), None)
+    store.close()
+
+
+def test_a_recalled_conversation_opens_where_it_was_said(recall_server) -> None:
+    pytest.importorskip("agents.base")  # the lookup agent runs on agent-harness
+    for pg in _browse(recall_server[0]):
+        ask(pg, "What is compound interest?")
+        pg.click(".sidebar .newbtn")
+        pg.wait_for_selector(".hello")
+        ask(pg, "What did we say about compound interest?")
+        source = pg.locator(".sources a.earlier")
+        assert source.locator(".host").inner_text().startswith("What is compound interest? · ")
+        pg.locator(".say a.cite").click()  # [1] in the text opens it, in the app
+        pg.wait_for_function(
+            "() => document.querySelector('.sidebar li.on .open')?.textContent"
+            " === 'What is compound interest?'"
+        )
+        assert pg.locator(".turn-wrap").count() == 1

@@ -225,6 +225,11 @@ Sources:
   the output of a command they ran in their folder (title = $ command). Explain
   their code from what's actually there, name files and functions in `backticks`, and cite
   the excerpt. Don't claim things about files you weren't shown.
+- A source whose content starts "(from an earlier conversation of theirs" or "(an earlier
+  conversation of theirs" is what was asked and answered in one of their own earlier
+  conversations here. Say when and where ("On 3 Dec, in 'Mortgage math', we went through…"),
+  keep to what it says, and cite it. If none says what they ask about, say you couldn't
+  find it in your earlier conversations.
 - Never talk about the sources themselves: not that they are snippets, short, thin, cut off,
   or what they don't explain. Explain lasting knowledge (concepts, how things work,
   history) from what you know, without disclaimers; use and cite sources for what is
@@ -339,6 +344,18 @@ the hits (a function and what it calls), not whole files. For an overview, read 
 and the main entry point.
 """.strip()
 
+LOOKUP_RECALL = """
+Their earlier conversations here. Recall when the question refers back to them: "what did
+we say about X", "last week", "the other day", "remind me", "that chart you showed me",
+"recap what we covered". Not for anything else: the CONVERSATION already holds this one.
+- recall {"about": "what it was about, in a few words; leave out the dates", "since":
+  "YYYY-MM-DD", "until": "YYYY-MM-DD (inclusive)"}   each optional, but give about or dates
+  places in earlier conversations, newest first: what was asked there and what the answer
+  said and showed, numbered like other sources
+Work the dates out from TODAY ("last week": the seven days before this week began;
+"yesterday"). With only a time ("what did we talk about last week?"), give just the dates.
+""".strip()
+
 LOOKUP_BOTH = """
 Both: the folder can tell you what to look up ("is our auth library affected by the new
 CVE": find its version in the folder, then search for that version). Search queries carry
@@ -358,14 +375,19 @@ finishing included, is the JSON step object and nothing else: never plain prose.
 """.strip()
 
 
-def lookup_system(web: bool, files: bool, max_reads: int, max_lines: int) -> str:
-    """The lookup agent's prompt, with the parts for what's on (the web, the folder)."""
+def lookup_system(
+    web: bool, files: bool, max_reads: int, max_lines: int, recall: bool = False
+) -> str:
+    """The lookup agent's prompt, with the parts for what's on (the web, the folder, their
+    earlier conversations)."""
     given = (", SOURCES and READ" if web else "") + (", FOLDER" if files else "")
     parts = [LOOKUP_INTRO.replace("{given}", given)]
     if web:
         parts.append(LOOKUP_WEB.replace("{max_reads}", str(max_reads)))
     if files:
         parts.append(LOOKUP_FILES.replace("{max_lines}", str(max_lines)))
+    if recall:
+        parts.append(LOOKUP_RECALL)
     if web and files:
         parts.append(LOOKUP_BOTH)
     parts.append(LOOKUP_FINISH)

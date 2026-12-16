@@ -99,10 +99,12 @@ class SearchAgent:
         search: bool,
         web: bool = True,
         files: LocalFiles | None = None,
+        recall: Any = None,
     ) -> AsyncIterator[tuple[str, Any]]:
         """Yields ("status", text)* then exactly one ("done", Gathered).
         `web=False`: nothing leaves the machine. `search=False`: no web tools (the answer's
-        model searches itself); pasted links are still read. `files`: the open folder."""
+        model searches itself); pasted links are still read. `files`: the open folder.
+        `recall`: their earlier conversations (interactloop.recall.Recall)."""
         got = Gathered()
         search = search and web and self.searcher is not None
         if web and self.config.fetch:
@@ -111,16 +113,24 @@ class SearchAgent:
                 page = await self._open(url, got, _focus(payload))
                 if page is not None:
                     got.sources.append({**page, "read": "yes"})
-        if search or files is not None:
+        # Earlier conversations alone are a reason to look only when the question refers
+        # back to them; when it looks anyway, it may recall too.
+        back = recall is not None and recall.asked_for(str(payload.get("QUESTION") or ""))
+        if search or files is not None or back:
             if not has_harness():
                 got.notes.append("looking things up needs agent-harness, which isn't installed")
             else:
-                async for status in self._look(payload, got, search, files):
+                async for status in self._look(payload, got, search, files, recall):
                     yield "status", status
         yield "done", got
 
     async def _look(
-        self, payload: dict[str, Any], got: Gathered, search: bool, files: LocalFiles | None
+        self,
+        payload: dict[str, Any],
+        got: Gathered,
+        search: bool,
+        files: LocalFiles | None,
+        recall: Any = None,
     ) -> AsyncIterator[str]:
         """The agent: looks as it sees fit, filling `got`."""
         seen = {_norm(u) for u in _to_read(payload)}
@@ -158,6 +168,7 @@ class SearchAgent:
             self.reader if search else None,
             files,
             self.meter,
+            recall=recall,
         )
         result: dict[str, Any] = {}
         async for kind, value in agent.run(brief, trail):

@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { splitMath } from "../lib/math";
+import { useLoop } from "../loop";
 import type { Source } from "../types";
 
 /** The numbered sources of the answer being shown: [n] in its text links to source n. */
@@ -87,10 +88,26 @@ function withCites(text: string, cites: Map<number, Source> | null) {
     if (i % 2 === 0) return p;
     const src = cites.get(Number(p));
     if (!src) return `[${p}]`;
+    if (src.place) return <PlaceCite key={i} n={p} src={src} />;
     return (
       <a key={i} className="cite" href={src.url || undefined} target={src.url.startsWith("#") ? undefined : "_blank"} rel="noopener noreferrer" title={src.title}>
         {p}
       </a>
     );
   });
+}
+
+/** [n] for an earlier conversation: opens it at the spot, in the app. */
+function PlaceCite({ n, src }: { n: string; src: Source }) {
+  const loop = useLoop();
+  return (
+    <a
+      className="cite"
+      href="#"
+      title={`${src.title} (an earlier conversation)`}
+      onClick={(e) => (e.preventDefault(), loop.goTo({ ...src.place!, last: 0 }))}
+    >
+      {n}
+    </a>
+  );
 }

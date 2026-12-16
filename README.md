@@ -157,6 +157,11 @@ pip install -e ".[memory]"     # match ideas by meaning (else: by exact name onl
   and older ideas are grouped by meaning, all on this machine. A topic, an idea or a search
   opens a timeline, newest first, of where it was explained, opened or gone deeper into,
   each step quoting what the answer said there and linking to that spot.
+- **Ask about earlier conversations.** "What did we say about compound interest last week?"
+  looks back: the lookup agent recalls places by idea, title or dates, and the answer
+  cites them; a citation opens that conversation at the spot. It looks back only when the
+  question refers back ("what did we…", "last week", "remind me"), unless it's already
+  looking things up, so other questions cost nothing extra.
 - **Deleting a conversation forgets what it taught**, at once (and undo brings it back).
 - **All of it stays in the same SQLite file.** `--no-memory` turns it off.
 
@@ -217,6 +222,7 @@ get a command run, and nothing runs that you didn't type or send.
 (`path` of a tappable item, optional `question`; none means "go deeper"), or `explain` (`text` the person selected, `path` for context).
 
 `memory.py` keeps ideas across conversations, through the concept registry in `knowledge/`.
+`recall.py` finds what earlier conversations said, for the lookup agent's `recall` tool.
 `learner/` (an evidence log with Beta beliefs, for mastery) is kept as a library; the loop
 doesn't use it: without quizzes there's no evidence of mastery.
 
@@ -245,7 +251,7 @@ npm run build      # rebuild interactloop/app/static/ — commit it (CI checks i
 
 - [x] Use interaction history across conversations ("you've already explored compounding")
       via the concept registry
-- [ ] Ask about past conversations ("what did we say about X last week?"): a `recall` tool
+- [x] Ask about past conversations ("what did we say about X last week?"): a `recall` tool
       for the lookup agent
 - [x] See what you've explored: the Map (this conversation's questions, ideas in topics,
       an idea's trail, a search over time)
