@@ -22,12 +22,13 @@ function useKatex(needed: boolean): Katex | null {
   return k;
 }
 
-/** Plain text with `inline code` and \( math \) / \[ math \] (rendered as native MathML). */
-export function RichText({ text }: { text: string }) {
+/** Plain text with `inline code` and \( math \) / \[ math \] (rendered as native MathML).
+ * `marks`: words to highlight in the text (not inside math or code). */
+export function RichText({ text, marks = null }: { text: string; marks?: RegExp | null }) {
   const cites = useContext(Cites);
   const pieces = splitMath(text);
   const katex = useKatex(pieces.some((p) => "tex" in p));
-  const withInlineCode = (t: string) => inlineCode(t, cites);
+  const withInlineCode = (t: string) => inlineCode(t, cites, marks);
   if (pieces.length === 1 && "text" in pieces[0]) return <>{withInlineCode(text)}</>;
   return (
     <>
@@ -53,14 +54,28 @@ export function RichText({ text }: { text: string }) {
 }
 
 /** `name` renders as code; an unclosed backtick (mid-stream) stays as typed. */
-function inlineCode(text: string, cites: Map<number, Source> | null) {
+function inlineCode(text: string, cites: Map<number, Source> | null, marks: RegExp | null = null) {
   const parts = text.split(/`([^`\n]+)`/);
-  if (parts.length === 1) return withCites(text, cites);
+  if (parts.length === 1) return marked(withCites(text, cites), marks);
   return parts.map((p, i) => {
     if (i % 2) return <code key={i}>{p}</code>;
-    const run = withCites(p, cites);
+    const run = marked(withCites(p, cites), marks);
     return typeof run === "string" ? run : <span key={i}>{run}</span>;
   });
+}
+
+/** The matches of `marks` in plain text, as <mark>; anything else as it is. */
+function marked<T>(run: string | T, marks: RegExp | null): string | T | React.ReactNode[] {
+  if (!marks || typeof run !== "string") return run;
+  const out: React.ReactNode[] = [];
+  let last = 0;
+  for (const m of run.matchAll(marks)) {
+    out.push(run.slice(last, m.index), <mark key={m.index}>{m[0]}</mark>);
+    last = m.index! + m[0].length;
+  }
+  if (!out.length) return run;
+  out.push(run.slice(last));
+  return out;
 }
 
 /** [n] → a small link to source n, when the answer has that source. Otherwise left as typed. */
