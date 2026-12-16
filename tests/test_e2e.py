@@ -296,15 +296,17 @@ def test_full_interaction_loop(page, server) -> None:
     first.locator("> .head").click()
 
     # Go deeper with an empty box, then a typed question; both nest under the item.
+    # Wait for each new entry, not the caret: a fast answer can stream and finish before
+    # the caret is ever seen.
+    more = first.locator("> .body > .more > .more-entry")
     first.locator("> .body > .itemask button").click()
-    page.wait_for_selector(".caret")
+    more.nth(0).wait_for()
     done(page)
     box = first.locator("> .body > .itemask input")
     box.fill("Why this one?")
     box.press("Enter")
-    page.wait_for_selector(".caret")
+    more.nth(1).wait_for()
     done(page)
-    more = first.locator("> .body > .more > .more-entry")
     assert more.count() == 2
     assert more.nth(1).locator("> .ask").inner_text() == "Why this one?"
     assert llm.payloads[-1]["DEEPER"]["question"] == "Why this one?"
