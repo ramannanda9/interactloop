@@ -125,7 +125,8 @@ def test_the_tool_numbers_places_once_and_stops_at_its_budget(tmp_path) -> None:
 def test_a_question_about_earlier_conversations_is_answered_from_them(tmp_path) -> None:
     store, mem, clock = _history(tmp_path)
     agent = ReactLLM()  # any call would fail: recalled without a model
-    answer = StreamingLLM(reply("On 1 Dec we went through interest on interest [1].", STEPS))
+    retold = {**STEPS, "concepts": [{**CONCEPT[0], "topic": "Personal finance"}]}
+    answer = StreamingLLM(reply("On 1 Dec we went through interest on interest [1].", retold))
     convo = Conversation(store, HarnessResponder(answer, search_llm=agent), clock=clock, memory=mem)
     events = collect(
         convo, run_input(thread="now", message="What did we say about compound interest?")
@@ -148,6 +149,11 @@ def test_a_question_about_earlier_conversations_is_answered_from_them(tmp_path) 
             "place": {"thread": "money", "path": "/turns/0", "title": "What is compound interest?"},
         }
     ]
+    # A recap explored nothing: the idea it retold isn't recorded again, nor given a topic.
+    assert "recalled" not in store.get("now")["turns"][0]
+    idea = mem.named("compound interest")[0]
+    assert [s["thread"] for s in mem.steps([idea["id"]])] == ["money"]
+    assert mem.topic_names() == []
 
     # Dates in the question, read here: nothing then, and the answer is told so.
     answer = StreamingLLM(reply("I couldn't find it.", STEPS))

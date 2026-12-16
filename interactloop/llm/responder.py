@@ -238,6 +238,8 @@ class HarnessResponder:
                 answer = await self._repair(user, view_text, exc)
 
         found: dict[str, Any] = {}
+        if any(s.get("place") for s in numbered):
+            found["recalled"] = True  # it retold earlier conversations: see Conversation.run
         if numbered:
             say, found["sources"] = _numbered_sources(say, answer, numbered)
         elif cited:
