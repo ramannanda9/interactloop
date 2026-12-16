@@ -151,6 +151,12 @@ pip install -e ".[memory]"     # match ideas by meaning (else: by exact name onl
 - **Search finds conversations by what they explained.** The search box in the sidebar
   matches titles as you type, and ideas by name or meaning: "how money doubles" finds the
   conversation that explained the rule of 72, with a link to the spot.
+- **The Map shows what you explored.** It opens on this conversation's questions and the
+  follow-ups asked inside each answer, and a click jumps there. With the memory, *All ideas*
+  groups every idea into topics: the answer that explains an idea names its broad subject,
+  and older ideas are grouped by meaning, all on this machine. A topic, an idea or a search
+  opens a timeline, newest first, of where it was explained, opened or gone deeper into,
+  each step quoting what the answer said there and linking to that spot.
 - **Deleting a conversation forgets what it taught**, at once (and undo brings it back).
 - **All of it stays in the same SQLite file.** `--no-memory` turns it off.
 
@@ -241,7 +247,10 @@ npm run build      # rebuild interactloop/app/static/ — commit it (CI checks i
       via the concept registry
 - [ ] Ask about past conversations ("what did we say about X last week?"): a `recall` tool
       for the lookup agent
-- [ ] See and forget what it remembers, per idea
+- [x] See what you've explored: the Map (this conversation's questions, ideas in topics,
+      an idea's trail, a search over time)
+- [ ] Forget an idea from the Map (today only × on a *Builds on* chip)
 - [ ] Per-item sources (citations are kept per answer today)
-- [ ] More views: labeled picture, map, scatter/area charts, wide tables
+- [x] Scatter, and a broad tree drawn as a map
+- [ ] Labeled picture, on figures from pages it looked up
 - [ ] Recall study vs a plain-text answer (does exploring beat reading?)
