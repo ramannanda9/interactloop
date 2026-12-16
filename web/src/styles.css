@@ -440,6 +440,8 @@
   /* Math (native MathML from KaTeX) */
   .math math { font-size: 1.05em; }
   .math.display { display: block; text-align: center; margin: .4em 0; overflow-x: auto; }
+  .explore .math.display { text-align: left; margin: .2em 0; max-width: 100%; }
+  .explore .qnode .q { max-width: 100%; }
   .math.pending { font-family: ui-monospace, Menlo, monospace; font-size: .85em; color: var(--muted); }
 
   /* Web search */

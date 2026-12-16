@@ -93,24 +93,51 @@ def _view_text(value: Any, path: str, item: str) -> Iterator[tuple[str, str]]:
 
 
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
+_MATH = re.compile(r"\\\(.+?\\\)|\\\[.+?\\\]", re.DOTALL)  # \( … \) and \[ … \], as the page draws
+
+
+def _sentences(text: str) -> list[str]:
+    """Sentences, never split inside math: "\\[ a = 1. \\]" across lines is one piece."""
+    spans: list[str] = []
+
+    def hide(m: re.Match[str]) -> str:
+        spans.append(m.group(0))
+        return f"\x00{len(spans) - 1}\x00"
+
+    masked = _MATH.sub(hide, text)
+    return [
+        re.sub("\x00(\\d+)\x00", lambda m: spans[int(m.group(1))], part)
+        for part in _SENTENCE.split(masked)
+    ]
+
+
+def _clip(s: str, start: int, size: int) -> str:
+    """`s[start:start+size]`, widened so no math is cut in half (a half can't be drawn),
+    with "…" where it was cut."""
+    end = min(len(s), start + size)
+    for m in _MATH.finditer(s):
+        if m.start() < start < m.end():
+            start = m.start()
+        if m.start() < end < m.end():
+            end = m.end()
+    clip = s[start:end].strip()
+    return ("…" if start else "") + clip + ("…" if end < len(s) else "")
 
 
 def excerpt(texts: list[tuple[str, str]], patterns: list[re.Pattern[str]]) -> tuple[str, str]:
     """(the first sentence that mentions the topic, clipped around the mention; where it
     shows within the place), or ("", "") when none does."""
     for text, spot in texts:
-        for sentence in _SENTENCE.split(text):
+        for sentence in _sentences(text):
+            s = " ".join(sentence.split())
             for p in patterns:
-                m = p.search(sentence)
+                m = p.search(s)
                 if not m:
                     continue
-                s = " ".join(sentence.split())
                 if len(s) <= EXCERPT:
                     return s, spot
                 start = max(0, min(m.start() - EXCERPT // 3, len(s) - EXCERPT))
-                clip = s[start : start + EXCERPT].strip()
-                more = "…" if start + EXCERPT < len(s) else ""
-                return ("…" if start else "") + clip + more, spot
+                return _clip(s, start, EXCERPT), spot
     return "", ""
 
 
@@ -130,12 +157,11 @@ def closest(texts: list[tuple[str, str]], about: str) -> tuple[str, str]:
     want = _words(about)
     best, score = ("", ""), MIN_SHARED - 1
     for text, spot in texts:
-        for sentence in _SENTENCE.split(text):
+        for sentence in _sentences(text):
             shared = len(want & _words(sentence))
             if shared > score:
                 s = " ".join(sentence.split())
-                clip = s if len(s) <= EXCERPT else s[:EXCERPT].rstrip() + "…"
-                best, score = (clip, spot), shared
+                best, score = (_clip(s, 0, EXCERPT), spot), shared
     return best
 
 

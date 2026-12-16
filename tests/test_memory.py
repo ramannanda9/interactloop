@@ -642,3 +642,23 @@ def test_the_ideas_overview_is_topics_newest_first(db) -> None:
     money = client.get("/api/memory/ideas").json()[1]
     assert [i["concept"] for i in money["ideas"]] == ["compound interest", "APR"]
     assert (money["places"], money["conversations"]) == (2, 1)
+
+
+def test_an_excerpt_never_cuts_math_in_half() -> None:
+    from interactloop.explored import closest, excerpt, terms
+
+    say = (
+        "The formula is\n\\[ A = P(1 + r)^{t}. \\]\n"
+        "After ten years \\( 1.05^{10} \\approx 1.63 \\), so compound interest wins. Done."
+    )
+    # A "." inside math doesn't end the sentence; the formula stays whole.
+    got, _ = excerpt([(say, "#p0")], terms("compound interest", []))
+    assert got == "After ten years \\( 1.05^{10} \\approx 1.63 \\), so compound interest wins."
+    # Clipped around the mention, a formula at the edge is kept whole, not cut.
+    long = "x " * 110 + "\\( a + b + c \\) and then compound interest " + "y " * 150
+    got, _ = excerpt([(long, "")], terms("compound interest", []))
+    assert got.count("\\(") == got.count("\\)") == 1
+    assert got.startswith("…") and got.endswith("…")
+    text = "w " * 115 + "\\( P(1+r)^t \\) is how compound interest grows"
+    got, _ = closest([(text, "")], "compound interest grows")
+    assert got.endswith("\\( P(1+r)^t \\)…")  # cut after the formula, not inside it

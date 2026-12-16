@@ -3,6 +3,7 @@ import { countQuestions, marker, questionTree, type MapNode } from "../lib/explo
 import { useLoop } from "../loop";
 import type { Explore, IdeaRow, IdeaTopic, Topic, TopicStep, Trail, TrailStep } from "../types";
 import { day } from "./Answer";
+import { RichText } from "./RichText";
 
 const WIDE = "(min-width: 900px)";
 
@@ -110,10 +111,16 @@ function MapItem({ n, onGo }: { n: MapNode; onGo: () => void }) {
         disabled={loop.busy}
         onClick={() => (loop.goTo({ thread: loop.threadId, title: "", path: n.path, last: n.at ?? 0 }), onGo())}
       >
-        <span className="q">{n.under && !about ? `Deeper into ${n.under}` : n.ask}</span>
+        <span className="q">
+          <Text text={n.under && !about ? `Deeper into ${n.under}` : n.ask} />
+        </span>
         {(about || n.at) && (
           <span className="meta">
-            {about && <>about {about}</>}
+            {about && (
+              <>
+                about <Text text={about} />
+              </>
+            )}
             {about && n.at && " · "}
             {n.at && when(n.at)}
           </span>
@@ -218,7 +225,9 @@ function IdeaList({ ideas }: { ideas: IdeaRow[] }) {
           {i.summary && (
             <div className="idea-sum">
               <span className="sum-tag">Summary</span>
-              <span className="sum-text">{i.summary}</span>
+              <span className="sum-text">
+                <Text text={i.summary} />
+              </span>
             </div>
           )}
         </li>
@@ -284,16 +293,10 @@ function TopicTimeline({ q = "", ids, onGo }: { q?: string; ids?: string[]; onGo
   );
 }
 
-function Marked({ text, marks }: { text: string; marks: RegExp | null }) {
-  if (!marks) return <>{text}</>;
-  const out: React.ReactNode[] = [];
-  let last = 0;
-  for (const m of text.matchAll(marks)) {
-    out.push(text.slice(last, m.index), <mark key={m.index}>{m[0]}</mark>);
-    last = m.index! + m[0].length;
-  }
-  out.push(text.slice(last));
-  return <>{out}</>;
+/** Text from an answer, as the answer draws it (math, `code`), with `marks` highlighted.
+ * Its [n] citations are left out: there are no sources to link them to here. */
+function Text({ text, marks = null }: { text: string; marks?: RegExp | null }) {
+  return <RichText text={text.replace(/ ?\[\d{1,2}\]/g, "")} marks={marks} />;
 }
 
 /** One place on a topic's timeline: what was said about it there first, then what
@@ -323,13 +326,17 @@ function TopicItem({
         onClick={() => (loop.goTo({ thread: s.thread, title: s.title, path: s.focus || s.path, last: s.at ?? 0 }), onGo())}
       >
         <span className="q excerpt">
-          <Marked text={s.excerpt || asked || "(no longer there)"} marks={marks} />
+          <Text text={s.excerpt || asked || "(no longer there)"} marks={marks} />
         </span>
         <span className="meta">
           {what}
           {s.at != null && <> · {when(s.at)}</>}
         </span>
-        {asked && s.excerpt && <span className="meta asked">asked: “{asked}”</span>}
+        {asked && s.excerpt && (
+          <span className="meta asked">
+            asked: “<Text text={asked} />”
+          </span>
+        )}
       </button>
       {s.ideas.some((i) => many || i.summary) && (
         <div className="step-sums">
@@ -345,7 +352,11 @@ function TopicItem({
                   {i.concept}
                 </button>
               )}
-              {i.summary && <span className="sum-text">{i.summary}</span>}
+              {i.summary && (
+                <span className="sum-text">
+                  <Text text={i.summary} />
+                </span>
+              )}
             </div>
           ))}
         </div>
@@ -380,7 +391,11 @@ function IdeaTrail({ id, onGo }: { id: string; onGo: () => void }) {
   return (
     <>
       <p className="explore-sub">
-        {trail.summary && <>{trail.summary[0].toUpperCase() + trail.summary.slice(1)}. </>}
+        {trail.summary && (
+          <>
+            <Text text={trail.summary[0].toUpperCase() + trail.summary.slice(1)} />.{" "}
+          </>
+        )}
         Came up {trail.steps.length} {trail.steps.length === 1 ? "time" : "times"}
         {threads > 1 && ` in ${threads} conversations`}, since {day(trail.steps[trail.steps.length - 1].at)}.
       </p>
@@ -415,15 +430,25 @@ function TrailItem({
     <li className={newThread ? "new-thread" : undefined}>
       {newThread && <div className="trail-thread">{s.title}</div>}
       <button className="qnode" disabled={disabled} onClick={() => (loop.goTo(s), onGo())}>
-        <span className="q">{what}</span>
+        <span className="q">
+          <Text text={what} />
+        </span>
         <span className="meta">
           {s.kinds.map((k) => KIND[k] ?? k).join(", ")} · {when(s.at)}
         </span>
         {(about || grewFrom) && (
           <span className="meta">
-            {about && <>about {about}</>}
+            {about && (
+              <>
+                about <Text text={about} />
+              </>
+            )}
             {about && grewFrom && " · "}
-            {grewFrom && <>from “{grewFrom}”</>}
+            {grewFrom && (
+              <>
+                from “<Text text={grewFrom} />”
+              </>
+            )}
           </span>
         )}
       </button>
