@@ -164,3 +164,9 @@ conversation that used a newer view (panels).
   the overview to work without internet and without extra LLM calls.
 - Rule: summarize large lists into groups; get labels from the call already being made,
   never a new one.
+
+## Cutting one view is not cutting its neighbour
+- "No conversations tab" meant the all-conversations map; I also lost the open
+  conversation's question tree, so the Map only listed ideas.
+- Rule: when the user drops a view, remove exactly that one, and say which nearby views
+  stay or go before removing them.
