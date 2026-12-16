@@ -141,3 +141,26 @@ conversation that used a newer view (panels).
 - Rule: when a request could be one conversation or all of them, look at what the
   conversation was about just before (here: memory across chats) and take the wider
   reading, or ask in one line before building. Never ship the narrow slice as the feature.
+
+## A word in an answer is not the idea being explored there
+- Topic steps linked any answer that used the word ("MoE" inside a fine-tuning answer);
+  then showed the idea's model-written summary as if it were a quote from the answer.
+- Rule: a place counts only where memory recorded the idea as explained or gone deeper
+  into. Show the answer's own sentence and link to it; a summary is labeled as a summary.
+
+## Test new reply fields through a real reply, not by calling the store directly
+- `aka` was tested via `record()`; the reply validator (`views._concepts`) dropped it, so
+  it never reached memory from real answers.
+- Rule: a field the model returns is tested end to end through a reply.
+
+## CI installs only [dev]: optional imports need to be there too
+- Grouping used numpy (brought by [memory]); passed locally, failed in CI where the
+  fallback ran.
+- Rule: when code imports something optional, make sure [dev] installs it, or the tests
+  exercise only the fallback.
+
+## Prefer local and offline; group before listing
+- A flat list of 70 ideas read as noise; a conversations map was unwanted. The user wants
+  the overview to work without internet and without extra LLM calls.
+- Rule: summarize large lists into groups; get labels from the call already being made,
+  never a new one.
