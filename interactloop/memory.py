@@ -42,12 +42,14 @@ class Tuning:
     auto_merge / ask_judge: one concept against another ("name: summary", no instruction).
     Only a very close match merges on its own; the middle goes to the judge.
     related: a question against a concept (the question with `query_prompt`), for FAMILIAR.
+    group: concepts in one topic, for the overview (average similarity); None: no topics.
     """
 
     auto_merge: float
     ask_judge: float
     related: float
     query_prompt: str | None = None
+    group: float | None = None
 
 
 # Measured on hand-written sets (38 concept pairs; 16 questions against 5 concepts).
@@ -59,6 +61,9 @@ TUNING = {
         ask_judge=0.55,
         related=0.45,
         query_prompt="Instruct: Given a question, find ideas it builds on or relates to\nQuery: ",
+        # 70 real ideas: 0.6 gave 7 topics (MoE, attention, chip exports, Landlock, …) and
+        # 18 on their own; 0.5 put 40 into one, 0.65 split MoE and attention apart.
+        group=0.60,
     ),
     # Same idea 0.52-0.84, related 0.20-0.62, unrelated <= 0.27. Questions: right concept on
     # top 9/11, real matches 0.10-0.49 ("rule of 72" vs compound interest: 0.13), unrelated
@@ -69,6 +74,7 @@ EMBEDDER = "Qwen/Qwen3-Embedding-0.6B"  # local, ~1.2 GB; ~40 ms a text on a lap
 UNTUNED = Tuning(auto_merge=0.95, ask_judge=0.50, related=0.50)  # any other model: careful
 MAX_FAMILIAR = 5
 MAX_FOUND = 8  # ideas a search returns
+MAX_AKA = 8  # other names kept per idea
 MAX_CONCEPTS = 4  # per answer
 
 # What an event says. The first three: the answer explained it (because they asked, went
@@ -109,6 +115,10 @@ class Memory:
         have = {row[1] for row in self._db.execute("PRAGMA table_info(memory_concepts)")}
         if "model" not in have:
             self._db.execute("ALTER TABLE memory_concepts ADD COLUMN model TEXT")
+        if "aka" not in have:  # other names to find it by (a JSON list): never to merge on
+            self._db.execute("ALTER TABLE memory_concepts ADD COLUMN aka TEXT")
+        if "topic" not in have:  # the broad subject the answer put it under: set once
+            self._db.execute("ALTER TABLE memory_concepts ADD COLUMN topic TEXT")
         # Threads live in the same file (ThreadStore); a bare test database has none.
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS threads ("
@@ -140,7 +150,20 @@ class Memory:
         ids: list[str] = []
         for c in concepts[:MAX_CONCEPTS]:
             res = await self.registry.aresolve(c["name"], c.get("summary", ""))
-            self._save(self.registry.get(res.concept_id))
+            entry = self.registry.get(res.concept_id)
+            self._save(entry)
+            # The name it came as (when merged into another) and its other names, to find
+            # it by in a search. Kept apart from the registry's aliases: a loose "other
+            # name" must never merge two ideas.
+            self._add_aka(entry.id, entry.name, [c["name"], *_names(c.get("aka"))])
+            topic = c.get("topic")
+            if isinstance(topic, str) and 0 < len(topic.strip()) <= 60:
+                # Kept once set, so an idea's topic doesn't move between visits.
+                self._db.execute(
+                    "UPDATE memory_concepts SET topic = ? WHERE id = ? AND topic IS NULL",
+                    (topic.strip(), entry.id),
+                )
+                self._db.commit()
             if res.concept_id not in ids:
                 ids.append(res.concept_id)
         self._events(thread_id, path, kind, ids)
@@ -182,6 +205,22 @@ class Memory:
         )
         self._db.commit()
 
+    def _add_aka(self, concept_id: str, name: str, names: list[str]) -> None:
+        row = self._db.execute(
+            "SELECT aka FROM memory_concepts WHERE id = ?", (concept_id,)
+        ).fetchone()
+        have = json.loads(row[0]) if row and row[0] else []
+        seen = {normalize(n) for n in [name, *have]}
+        for n in names:
+            if normalize(n) and normalize(n) not in seen:
+                seen.add(normalize(n))
+                have.append(n)
+        self._db.execute(
+            "UPDATE memory_concepts SET aka = ? WHERE id = ?",
+            (json.dumps(have[:MAX_AKA], ensure_ascii=False), concept_id),
+        )
+        self._db.commit()
+
     # ── reading ───────────────────────────────────────────────────────────────
 
     async def familiar(self, text: str, thread_id: str) -> list[dict[str, Any]]:
@@ -196,19 +235,31 @@ class Memory:
         """Where ideas matching `text` came up, for finding a conversation again: ideas
         whose name contains it first, then ideas close in meaning. One hit per idea and
         conversation, newest first within an idea."""
+        return [
+            {"id": k["id"], "concept": k["name"], **place}
+            for k in await self.matching(text)
+            for place in k["places"][::-1]
+        ]
+
+    async def matching(self, text: str) -> list[dict[str, Any]]:
+        """Ideas a search means: those whose name or other name ("aka": "MoE" for "Mixture
+        of experts") contains it, latest first; then those close in meaning."""
         known = self.known()
+        named = self.named(text, known)
+        if not named and not normalize(text):
+            return []
+        seen = {k["id"] for k in named}
+        near = [k for k in await self._related(text, known) if k["id"] not in seen]
+        return (named + near)[:MAX_FOUND]
+
+    def named(self, text: str, known: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """Ideas whose name or other name contains `text`, latest first."""
         q = normalize(text)
         if not q:
             return []
-        named = [k for k in known if q in normalize(k["name"])]
-        named.sort(key=lambda k: -k["last"])
-        seen = {k["id"] for k in named}
-        near = [k for k in await self._related(text, known) if k["id"] not in seen]
-        return [
-            {"id": k["id"], "concept": k["name"], **place}
-            for k in (named + near)[:MAX_FOUND]
-            for place in k["places"][::-1]
-        ]
+        known = self.known() if known is None else known
+        named = [k for k in known if any(q in normalize(n) for n in [k["name"], *k["aka"]])]
+        return sorted(named, key=lambda k: -k["last"])
 
     async def _related(self, text: str, known: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Concepts bearing on `text`, closest first: by meaning with an embedder,
@@ -226,8 +277,8 @@ class Memory:
         """Per concept, from the events of threads that still exist (not deleted).
         `places`: where it came up, one per conversation (its latest spot), oldest first."""
         rows = self._db.execute(
-            "SELECT c.id, c.name, c.summary, c.vector, c.model, e.kind, e.ts, t.title, t.id,"
-            " e.path"
+            "SELECT c.id, c.name, c.summary, c.vector, c.model, c.aka, c.topic, e.kind, e.ts,"
+            " t.title, t.id, e.path"
             " FROM memory_events e"
             " JOIN memory_concepts c ON c.id = e.concept_id"
             " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
@@ -235,12 +286,14 @@ class Memory:
             (exclude or "",),
         ).fetchall()
         out: dict[str, dict[str, Any]] = {}
-        for cid, name, summary, vector, model, kind, ts, title, tid, path in rows:
+        for cid, name, summary, vector, model, aka, topic, kind, ts, title, tid, path in rows:
             k = out.setdefault(
                 cid,
                 {
                     "id": cid,
                     "name": name,
+                    "aka": json.loads(aka) if aka else [],
+                    "topic": topic,
                     "summary": summary,
                     "vector": json.loads(vector) if vector and model == self.model else None,
                     "explained": 0,
@@ -256,6 +309,116 @@ class Memory:
         for k in out.values():
             k["places"] = list(k["places"].values())
         return list(out.values())
+
+    def trail(self, concept_id: str) -> dict[str, Any] | None:
+        """Every place an idea came up, newest first, across conversations that still
+        exist: one step per place (an answer or item), with each kind of thing that
+        happened there (explained, opened, went deeper). None for an unknown idea."""
+        row = self._db.execute(
+            "SELECT name, summary FROM memory_concepts WHERE id = ?", (concept_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "id": concept_id,
+            "concept": row[0],
+            "summary": row[1],
+            "steps": self.steps([concept_id]),
+        }
+
+    def steps(self, concept_ids: list[str]) -> list[dict[str, Any]]:
+        """Each place (an answer or item) where any of these ideas came up, newest first,
+        in conversations that still exist: what happened there (`kinds`) and which of the
+        ideas (`ideas`: id, name and summary)."""
+        if not concept_ids:
+            return []
+        marks = ",".join("?" * len(concept_ids))
+        rows = self._db.execute(
+            "SELECT e.ts, e.kind, e.path, t.id, t.title, c.id, c.name, c.summary"
+            " FROM memory_events e"
+            " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
+            " JOIN memory_concepts c ON c.id = e.concept_id"
+            f" WHERE e.concept_id IN ({marks}) ORDER BY e.ts, e.seq",
+            concept_ids,
+        ).fetchall()
+        steps: dict[tuple[str, str], dict[str, Any]] = {}
+        for ts, kind, path, tid, title, cid, name, summary in rows:
+            step = steps.setdefault(
+                (tid, path),
+                {
+                    "thread": tid,
+                    "title": title,
+                    "path": path,
+                    "at": ts,
+                    "last": ts,
+                    "kinds": [],
+                    "ideas": [],
+                },
+            )
+            step["last"] = ts
+            if kind not in step["kinds"]:
+                step["kinds"].append(kind)
+            if all(i["id"] != cid for i in step["ideas"]):
+                step["ideas"].append({"id": cid, "concept": name, "summary": summary})
+        return sorted(steps.values(), key=lambda s: s["at"], reverse=True)
+
+    def overview(self) -> list[dict[str, Any]]:
+        """Every idea, in topics, newest first. A topic is the subject the answers put its
+        ideas under ("topic", named by it); an idea without one joins the topic it is
+        closest to, or else groups with others close in meaning (named after the one that
+        came up in the most places). All on this machine. Its ideas go explored further
+        (opened, gone deeper into, explained on request) first, then newest first. An idea
+        close to no other is a topic of its own. Each with how many places and
+        conversations, and when last."""
+        spots: dict[str, set[tuple[str, str]]] = {}
+        for cid, tid, path in self._db.execute(
+            "SELECT DISTINCT e.concept_id, e.thread_id, e.path FROM memory_events e"
+            " JOIN threads t ON t.id = e.thread_id AND t.deleted IS NULL"
+        ):
+            spots.setdefault(cid, set()).add((tid, path))
+        known = self.known()
+        ideas = [
+            {
+                "id": k["id"],
+                "concept": k["name"],
+                "summary": k["summary"],
+                "places": len(spots.get(k["id"], ())),
+                "conversations": len(k["places"]),
+                "last": k["last"],
+                "explored": k["interest"] > 0,
+            }
+            for k in known
+        ]
+        topics = []
+        for label, members in by_topic(known, self.tuning.group):
+            rows = sorted(
+                (ideas[i] for i in members), key=lambda i: (not i["explored"], -i["last"])
+            )
+            where = set().union(*(spots.get(i["id"], set()) for i in rows))
+            topics.append(
+                {
+                    "name": label or max(rows, key=lambda i: (i["places"], i["last"]))["concept"],
+                    "ideas": rows,
+                    "places": len(where),
+                    "conversations": len({tid for tid, _ in where}),
+                    "last": max(i["last"] for i in rows),
+                    "explored": any(i["explored"] for i in rows),
+                }
+            )
+        return sorted(topics, key=lambda t: -t["last"])
+
+    def topic_names(self, limit: int = 40) -> list[str]:
+        """The topics in use, most recent first: for answers to put new ideas under."""
+        out: dict[str, str] = {}
+        for k in sorted(self.known(), key=lambda k: -k["last"]):
+            if k["topic"]:
+                out.setdefault(normalize(k["topic"]), k["topic"])
+        return list(out.values())[:limit]
+
+    def first_seen(self) -> dict[str, float]:
+        """When each conversation first explained or opened a remembered idea."""
+        rows = self._db.execute("SELECT thread_id, MIN(ts) FROM memory_events GROUP BY thread_id")
+        return dict(rows.fetchall())
 
     def forget(self, concept_id: str) -> bool:
         """Forget one idea everywhere: its events, its name and its aliases."""
@@ -400,3 +563,95 @@ def _brief(k: dict[str, Any]) -> dict[str, Any]:
     if k["interest"]:
         out["explored"] = True  # opened it, went deeper, or asked about it
     return out
+
+
+def _names(value: Any) -> list[str]:
+    """Other names a reply gave an idea: short strings only."""
+    if not isinstance(value, list):
+        return []
+    return [v.strip() for v in value if isinstance(v, str) and 0 < len(v.strip()) <= 60]
+
+
+def group(vectors: list[list[float] | None], cutoff: float | None) -> list[list[int]]:
+    """Indexes of `vectors` in groups whose members are, on average, at least `cutoff`
+    alike (cosine; average linkage). An index with no vector, or no cutoff, stands alone.
+    numpy does the arithmetic: present wherever an embedder made the vectors."""
+    alone = [[i] for i, v in enumerate(vectors) if not v]
+    have = [i for i, v in enumerate(vectors) if v]
+    if cutoff is None or len(have) < 2:
+        return [[i] for i in range(len(vectors))]
+    try:
+        import numpy as np
+    except ImportError:
+        return [[i] for i in range(len(vectors))]
+    x = np.array([vectors[i] for i in have], dtype=float)
+    x /= np.linalg.norm(x, axis=1, keepdims=True)
+    sim = x @ x.T
+    np.fill_diagonal(sim, -np.inf)
+    members = [[i] for i in have]
+    while True:
+        a, b = np.unravel_index(int(np.argmax(sim)), sim.shape)
+        if sim[a, b] < cutoff:
+            break
+        na, nb = len(members[a]), len(members[b])
+        merged = (na * sim[a] + nb * sim[b]) / (na + nb)  # average linkage
+        sim[a], sim[:, a] = merged, merged
+        sim[b], sim[:, b] = -np.inf, -np.inf
+        sim[a, a] = -np.inf
+        members[a] += members[b]
+        members[b] = []
+    return [m for m in members if m] + alone
+
+
+def by_topic(
+    known: list[dict[str, Any]], cutoff: float | None
+) -> list[tuple[str | None, list[int]]]:
+    """Indexes of `known` in topics: (label, members). Ideas with the same topic label
+    (normalized) are one topic under that label. One without a label joins the labeled
+    topic it is closest to on average, at `cutoff` or more; the rest group by meaning
+    among themselves (label None)."""
+    labeled: dict[str, list[int]] = {}
+    names: dict[str, str] = {}
+    loose: list[int] = []
+    for i, k in enumerate(known):
+        key = normalize(k.get("topic") or "")
+        if key:
+            labeled.setdefault(key, []).append(i)
+            names.setdefault(key, k["topic"])
+        else:
+            loose.append(i)
+    vec = [k["vector"] for k in known]
+    if cutoff is not None and labeled and any(vec[i] for i in loose):
+        loose = _attach(vec, labeled, loose, cutoff)
+    out: list[tuple[str | None, list[int]]] = [(names[k], m) for k, m in labeled.items()]
+    for members in group([vec[i] for i in loose], cutoff):
+        out.append((None, [loose[j] for j in members]))
+    return out
+
+
+def _attach(
+    vec: list[list[float] | None], labeled: dict[str, list[int]], loose: list[int], cutoff: float
+) -> list[int]:
+    """Put each loose index into the labeled topic its vector is closest to on average,
+    at `cutoff` or more (in place). → the ones that fit none."""
+    try:
+        import numpy as np
+    except ImportError:
+        return loose
+    unit = {i: np.asarray(v, dtype=float) / np.linalg.norm(v) for i, v in enumerate(vec) if v}
+    centres = {
+        key: np.array([unit[i] for i in members if i in unit])
+        for key, members in labeled.items()
+        if any(i in unit for i in members)
+    }
+    still: list[int] = []
+    for i in loose:
+        scores = (
+            {key: float((m @ unit[i]).mean()) for key, m in centres.items()} if i in unit else {}
+        )
+        best = max(scores, key=scores.__getitem__, default=None)
+        if best is not None and scores[best] >= cutoff:
+            labeled[best].append(i)
+        else:
+            still.append(i)
+    return still

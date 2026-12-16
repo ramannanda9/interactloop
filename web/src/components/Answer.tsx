@@ -58,7 +58,7 @@ export function Answer({
         className={`say${itemPath ? " small" : say.length > 320 ? " long" : ""}${slot.pending ? " caret" : ""}`}
         data-path={path}
       >
-        {paragraphs(say)}
+        {paragraphs(say, path)}
       </p>
       {slot.pending ? (
         <>
@@ -152,12 +152,13 @@ function Code({ slot }: { slot: AnswerT }) {
   );
 }
 
-/** Blank-line separated paragraphs; a single paragraph stays one plain text run. */
-function paragraphs(text: string) {
+/** Blank-line separated paragraphs; a single paragraph stays one plain text run. Each
+ * paragraph is a place a link can go to ("<answer path>#p<n>", as explored.py splits). */
+function paragraphs(text: string, path: string) {
   const paras = text.split(/\n\s*\n/);
   if (paras.length === 1) return <RichText text={text} />;
   return paras.map((p, i) => (
-    <span key={i} className="para">
+    <span key={i} className="para" data-path={`${path}#p${i}`}>
       <RichText text={p} />
     </span>
   ));
@@ -185,6 +186,16 @@ function BuildsOn({ places }: { places: NonNullable<AnswerT["builds_on"]> }) {
                 {p.title} · {day(p.last)}
               </span>
             </button>
+            {p.id && !gone && loop.memory && (
+              <button
+                className="idea-trail"
+                aria-label={`Where “${p.concept}” came up over time`}
+                title="Where it came up over time"
+                onClick={() => loop.showExplore({ kind: "trail", id: p.id!, concept: p.concept })}
+              >
+                ⋯
+              </button>
+            )}
             {p.id && !gone && (
               <button
                 className="idea-forget"

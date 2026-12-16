@@ -184,6 +184,58 @@ def test_the_loop_remembers_and_the_next_conversation_builds_on_it(db) -> None:
     assert given["FAMILIAR"][0]["concept"] == "compound interest"
     assert given["FAMILIAR"][0]["in"] == "What is compound interest?"
     assert "What they've seen before" in llm.calls[1]["system"]
+    assert "TOPICS" not in given  # no idea had a topic
+
+
+def test_ideas_go_under_the_topics_answers_give_them(db) -> None:
+    store = ThreadStore(db)
+    mem = Memory(db)
+    moe = {
+        "name": "MoE routing",
+        "summary": "a router picks experts",
+        "aka": ["top-k routing"],
+        "topic": "Mixture of experts",
+    }
+    first = {**STEPS, "concepts": [moe]}
+    llm = StreamingLLM(reply("Routers.", first), reply("Experts.", STEPS))
+    convo = Conversation(store, HarnessResponder(llm), memory=mem)
+    collect(convo, run_input(thread="a", message="How does MoE routing work?"))
+    # The next answer is told the topics in use, to put its ideas under them.
+    collect(convo, run_input(thread="b", message="What are experts?"))
+    assert json.loads(llm.calls[1]["messages"][0]["content"])["TOPICS"] == ["Mixture of experts"]
+    # Its other names came through the reply too: a search by one finds it.
+    assert [k["name"] for k in mem.named("top-k")] == ["MoE routing"]
+    # Set once: a later answer's topic for the same idea doesn't move it.
+    asyncio.run(mem.record("b", "/turns/0", "asked", [{**moe, "topic": "Routing"}]))
+    assert [k["topic"] for k in mem.known()] == ["Mixture of experts"]
+    assert mem.topic_names() == ["Mixture of experts"]
+
+
+def test_topics_come_from_labels_and_unlabeled_ideas_join_the_closest() -> None:
+    from interactloop.memory import by_topic
+
+    def idea(deg, topic=None):
+        rad = math.radians(deg)
+        return {"topic": topic, "vector": [math.cos(rad), math.sin(rad)]}
+
+    known = [
+        idea(0, "Mixture of experts"),
+        idea(80, "mixture of  Experts"),  # the same label, however written: one topic
+        idea(10),  # no label: joins the one it averages closest to (0.6 here)
+        idea(170, "Sandboxing"),
+        idea(260),  # close to no labeled topic, nor to the next: on its own
+        idea(350, None),  # close to MoE's 0° idea alone, but not on average: by meaning
+        {"topic": None, "vector": None},
+    ]
+    got = sorted(((label or "", sorted(m)) for label, m in by_topic(known, 0.55)))
+    assert got == [
+        ("", [4]),
+        ("", [5]),
+        ("", [6]),
+        ("Mixture of experts", [0, 1, 2]),
+        ("Sandboxing", [3]),
+    ]
+    assert sorted(m for _, m in by_topic(known, None)) == [[0, 1], [2], [3], [4], [5], [6]]
 
 
 def test_memory_failing_never_fails_the_answer(db) -> None:
@@ -192,6 +244,9 @@ def test_memory_failing_never_fails_the_answer(db) -> None:
             raise RuntimeError("disk on fire")
 
         async def record(self, *a, **kw):
+            raise RuntimeError("disk on fire")
+
+        def topic_names(self, limit=40):
             raise RuntimeError("disk on fire")
 
     store = ThreadStore(db)
@@ -312,3 +367,278 @@ def test_search_puts_named_ideas_first_and_skips_deleted_conversations(db) -> No
     ]
     store.delete("b", now=10.0)
     assert [f["concept"] for f in asyncio.run(mem.search("simple interest"))] == ["compounding"]
+
+
+def test_an_idea_has_a_trail_of_every_place_it_came_up(db) -> None:
+    from fastapi.testclient import TestClient
+
+    from interactloop.app.server import create_app
+
+    store = ThreadStore(db)
+    ticks = iter(range(1_765_000_000, 1_765_000_100))
+    clock = lambda: float(next(ticks))
+    mem = Memory(db, embedder=FakeEmbedder(), clock=clock)
+    with_concepts = {**STEPS, "concepts": CONCEPTS}
+    items = [
+        {"label": "Compound interest", "detail": "Interest earns interest."},
+        {"label": "Time", "detail": "More years, more growth."},
+    ]
+    first = {"view": {"type": "steps", "items": items}, "concepts": CONCEPTS}
+    llm = StreamingLLM(
+        reply("Interest on interest.", first),
+        reply("It doubles faster.", {"concepts": CONCEPTS}),
+        reply("Rates compound too.", with_concepts),
+    )
+    convo = Conversation(store, HarnessResponder(llm), clock=clock, memory=mem)
+    collect(convo, run_input(thread="a", message="What is compound interest?"))
+    item = "/turns/0/view/items/0"
+    collect(
+        convo,
+        run_input(
+            thread="a",
+            message="",
+            action="deeper",
+            path=item,
+            question="Why does it speed up?",
+            opened=[item],
+        ),
+    )
+    collect(convo, run_input(thread="b", message="How do loans grow?"))
+
+    # Every answer says when it was asked.
+    a = store.get("a")
+    assert a["turns"][0]["at"] < a["turns"][0]["view"]["items"][0]["more"][0]["at"]
+
+    client = TestClient(create_app(convo, "fake:model"), base_url="http://127.0.0.1")
+    [hit] = client.get("/api/memory/search", params={"q": "interest"}).json()[:1]
+    trail = client.get(f"/api/memory/{hit['id']}/trail").json()
+    assert trail["concept"] == "compound interest"
+    steps = [(s["thread"], s["path"], s["kinds"], s["asked"], s["under"]) for s in trail["steps"]]
+    assert steps == [  # newest first
+        ("b", "/turns/0", ["asked"], "How do loans grow?", ""),
+        ("a", f"{item}/more/0", ["deeper"], "Why does it speed up?", "Compound interest"),
+        ("a", item, ["opened"], "Compound interest", ""),
+        ("a", "/turns/0", ["asked"], "What is compound interest?", ""),
+    ]
+    assert [s["start"] for s in trail["steps"]] == ["How do loans grow?"] + [
+        "What is compound interest?"
+    ] * 3
+    ats = [s["at"] for s in trail["steps"]]
+    assert ats == sorted(ats, reverse=True)
+
+    store.delete("b", now=clock())  # a deleted conversation leaves the trail at once
+    assert [s["thread"] for s in client.get(f"/api/memory/{hit['id']}/trail").json()["steps"]] == [
+        "a"
+    ] * 3
+    assert client.get("/api/memory/nope/trail").status_code == 404
+
+
+def test_ideas_close_in_meaning_group_into_topics() -> None:
+    from interactloop.memory import group
+
+    def at(deg):  # a unit vector at an angle: cosines are known
+        return [math.cos(math.radians(deg)), math.sin(math.radians(deg))]
+
+    vectors = [at(0), at(10), None, at(90), at(100), at(45)]
+    got = sorted(sorted(g) for g in group(vectors, 0.9))
+    assert got == [[0, 1], [2], [3, 4], [5]]  # no vector: alone; 45° is close to neither
+    # Average linkage: lower, 45° joins the pair it averages 0.76 with, not the other.
+    assert sorted(sorted(g) for g in group(vectors, 0.6)) == [[0, 1, 5], [2], [3, 4]]
+    assert group(vectors, None) == [[i] for i in range(6)]  # untuned model: no topics
+
+
+def test_a_search_is_a_topic_over_time_across_its_ideas(db) -> None:
+    from fastapi.testclient import TestClient
+
+    from interactloop.app.server import create_app
+
+    store = ThreadStore(db)
+    ticks = iter(range(1_765_000_000, 1_765_000_100))
+    mem = Memory(db, clock=lambda: float(next(ticks)))  # no embedder: names only
+
+    def turn(tid, ask, say):
+        return {"id": tid, "ask": ask, "say": say}
+
+    threads = {
+        "a": [turn("a0", "Savings", "Compound interest grows savings. Start early.")],
+        "b": [
+            turn("b0", "Loans", "APR and simple interest differ."),
+            turn("b1", "And?", "Rates rise. It counts only the principal amount."),
+        ],
+        "c": [
+            turn("c0", "Vaccines", "Antigens."),
+            {  # said in an item, further down the answer
+                **turn("c1", "Last?", "It wanes."),
+                "view": {
+                    "type": "steps",
+                    "items": [
+                        {"label": "Peak", "detail": "Weeks in."},
+                        {"label": "Waning", "detail": "Unlike interest, it fades."},
+                    ],
+                },
+            },
+        ],
+        "d": [turn("d0", "Budget", "Pay it first.\n\nCard interest is high.")],  # 2nd paragraph
+        "e": [turn("e0", "Taxes", "Interest is taxed.")],  # says it, but explains no idea of it
+    }
+    simple = {"name": "simple interest", "summary": "interest on the principal only"}
+    ideas = {  # what each conversation's answers explained, as they happened
+        "a": [("/turns/0", "asked", [{"name": "compound interest"}])],
+        "b": [
+            ("/turns/0", "asked", [simple, {"name": "APR"}]),
+            ("/turns/1", "asked", [simple]),  # its text never names it
+        ],
+        "c": [
+            ("/turns/0", "asked", [{"name": "antigen"}]),
+            ("/turns/1", "asked", [{"name": "compound interest"}]),
+        ],
+        "d": [("/turns/0", "asked", [{"name": "compound interest"}])],
+        "e": [("/turns/0", "asked", [{"name": "income tax"}])],
+    }
+    for tid, turns in threads.items():  # one after another, on one clock
+        store.put(tid, {"turns": turns, "opened": []}, now=float(next(ticks)))
+        for path, kind, concepts in ideas[tid]:
+            asyncio.run(mem.record(tid, path, kind, concepts))
+    asyncio.run(mem.record("a", "/turns/0", "deeper", [{"name": "simple interest"}]))  # later
+
+    client = TestClient(
+        create_app(Conversation(store, None, memory=mem)), base_url="http://127.0.0.1"
+    )
+    got = client.get("/api/memory/topic", params={"q": "INTEREST"}).json()
+    assert sorted(i["concept"] for i in got["ideas"]) == ["compound interest", "simple interest"]
+    steps = [
+        (s["thread"], s["path"], s["kinds"], sorted(i["concept"] for i in s["ideas"]), s["excerpt"])
+        for s in got["steps"]
+    ]
+    # Newest first (the reverse of conversation, then place in it); each led by what it
+    # said about the topic.
+    assert steps[::-1] == [
+        (
+            "a",
+            "/turns/0",
+            ["asked", "deeper"],
+            ["compound interest", "simple interest"],
+            "Compound interest grows savings.",
+        ),
+        ("b", "/turns/0", ["asked"], ["simple interest"], "APR and simple interest differ."),
+        # The sentence closest to the idea's summary, never the summary itself.
+        ("b", "/turns/1", ["asked"], ["simple interest"], "It counts only the principal amount."),
+        ("c", "/turns/1", ["asked"], ["compound interest"], "Unlike interest, it fades."),
+        ("d", "/turns/0", ["asked"], ["compound interest"], "Card interest is high."),
+    ]  # fmt: skip — and not "e": mentioning a word isn't exploring it
+    assert [s["focus"] for s in got["steps"]][::-1] == [  # straight to what says it
+        "/turns/0",
+        "/turns/0",
+        "/turns/1",
+        "/turns/1/view/items/1",
+        "/turns/0#p1",
+    ]
+    assert got["steps"][1]["asked"] == "Last?"
+    assert client.get("/api/memory/topic", params={"q": " "}).json()["steps"] == []
+    assert client.get("/api/memory/topic", params={"q": "zebra"}).json()["steps"] == []
+    # Ideas match by name as you type, as the sidebar's search does.
+    rest = client.get("/api/memory/topic", params={"q": "rest"}).json()["steps"]
+    assert len(rest) == 5
+
+
+def test_other_names_find_an_idea_but_never_merge_two(db) -> None:
+    store = ThreadStore(db)
+    store.put("a", {"turns": [], "opened": []}, now=1.0)
+    mem = Memory(db)  # no embedder: names only
+    moe = {"name": "Mixture of experts", "summary": "routing tokens to experts",
+           "aka": ["MoE", "sparse experts", "mixture of experts", 7, ""]}  # fmt: skip
+    (cid,) = asyncio.run(mem.record("a", "/turns/0", "asked", [moe]))
+    found = asyncio.run(mem.matching("MOE"))
+    assert [k["id"] for k in found] == [cid]
+    assert found[0]["aka"] == ["MoE", "sparse experts"]  # not its own name, nor junk
+    # Another idea named like one of its other names is its own idea: an other name is for
+    # finding, not for deciding two ideas are the same.
+    (other,) = asyncio.run(mem.record("a", "/turns/1", "asked", [{"name": "sparse experts"}]))
+    assert other != cid
+
+
+def test_a_name_merged_into_an_idea_finds_it(db) -> None:
+    ThreadStore(db).put("a", {"turns": [], "opened": []}, now=1.0)
+    mem = Memory(db, embedder=FakeEmbedder())
+    (cid,) = asyncio.run(mem.record("a", "/turns/0", "asked", [{"name": "compound interest"}]))
+    # 10° away: merged into it by meaning, so a search for the name it came as finds it.
+    assert asyncio.run(mem.record("a", "/turns/1", "asked", [{"name": "compounding"}])) == [cid]
+    assert [k["id"] for k in mem.named("compounding")] == [cid]
+
+
+def test_a_step_never_shows_what_its_answer_did_not_say() -> None:
+    from interactloop.explored import closest
+
+    texts = [("Rates rise. Banks lend.", "#p0"), ("Only the principal counts here.", "#p1")]
+    assert closest(texts, "simple interest: interest on the principal only") == (
+        "Only the principal counts here.",
+        "#p1",
+    )
+    assert closest(texts, "vaccines train antibodies") == ("", "")  # nothing close: nothing
+
+
+def test_the_ideas_overview_is_topics_newest_first(db) -> None:
+    import dataclasses
+
+    from fastapi.testclient import TestClient
+
+    from interactloop.app.server import create_app
+
+    store = ThreadStore(db)
+    for n, tid in enumerate("abc"):
+        store.put(tid, {"turns": [], "opened": []}, now=float(n))
+    ticks = iter(range(1_765_000_000, 1_765_000_100))
+    mem = Memory(db, clock=lambda: float(next(ticks)))
+    ci = {"name": "compound interest", "summary": "interest on interest"}
+    asyncio.run(mem.record("a", "/turns/0", "asked", [ci, {"name": "APR"}]))
+    asyncio.run(mem.record("a", "/turns/0/view/items/0/more/0", "deeper", [ci]))
+    asyncio.run(mem.record("b", "/turns/0", "asked", [ci]))
+    asyncio.run(mem.record("b", "/turns/0", "asked", [ci]))  # the same place again
+    asyncio.run(mem.record("b", "/turns/1", "asked", [{"name": "rule of 72"}]))
+    asyncio.run(mem.record("c", "/turns/0", "asked", [{"name": "antigen"}]))  # newest
+    # Vectors as an embedder would have stored them (finance one way, vaccines another),
+    # and a cutoff, as a tuned model has.
+    angle = {"compound interest": 0, "APR": 20, "rule of 72": 10, "antigen": 90}
+    for name, deg in angle.items():
+        vec = [math.cos(math.radians(deg)), math.sin(math.radians(deg))]
+        mem._db.execute(
+            "UPDATE memory_concepts SET vector = ? WHERE name = ?", (json.dumps(vec), name)
+        )
+    mem._db.commit()
+    mem.tuning = dataclasses.replace(mem.tuning, group=0.9)
+
+    client = TestClient(
+        create_app(Conversation(store, None, memory=mem)), base_url="http://127.0.0.1"
+    )
+    got = client.get("/api/memory/ideas").json()
+    assert [(t["name"], [i["concept"] for i in t["ideas"]]) for t in got] == [
+        ("antigen", ["antigen"]),  # newest first
+        # Named for the idea in the most places; explored further first, then newest.
+        ("compound interest", ["compound interest", "rule of 72", "APR"]),
+    ]
+    money = got[1]
+    assert (money["places"], money["conversations"], money["explored"]) == (4, 2, True)
+    assert [(i["places"], i["conversations"]) for i in money["ideas"]] == [(3, 2), (1, 1), (1, 1)]
+    assert money["ideas"][0]["summary"] == "interest on interest"
+    # A topic opens where its ideas were explored: by their ids, not by words.
+    ids = [i["id"] for i in money["ideas"]]
+    topic = client.get("/api/memory/topic", params={"ids": ",".join(ids)}).json()
+    assert sorted(i["concept"] for i in topic["ideas"]) == [
+        "APR",
+        "compound interest",
+        "rule of 72",
+    ]
+    assert topic["query"] == ""
+    assert [
+        (s["thread"], s["path"], [i["concept"] for i in s["ideas"]]) for s in topic["steps"]
+    ] == [
+        ("b", "/turns/1", ["rule of 72"]),  # newest first
+        ("b", "/turns/0", ["compound interest"]),
+        ("a", "/turns/0/view/items/0/more/0", ["compound interest"]),
+        ("a", "/turns/0", ["compound interest", "APR"]),
+    ]
+    assert client.get("/api/memory/topic", params={"ids": ","}).json()["steps"] == []
+    store.delete("b", now=2.0)  # a deleted conversation no longer counts
+    money = client.get("/api/memory/ideas").json()[1]
+    assert [i["concept"] for i in money["ideas"]] == ["compound interest", "APR"]
+    assert (money["places"], money["conversations"]) == (2, 1)

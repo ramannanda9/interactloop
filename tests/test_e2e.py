@@ -739,3 +739,211 @@ def test_share_segments_show_their_part_and_open_on_tap(page) -> None:
     assert item.locator(".lbl").inner_text() == "Medicare"
     assert item.locator(".num").inner_text() == "14%"
     assert item.get_attribute("data-path").endswith("/view/bars/0/parts/1")
+
+
+def test_the_map_shows_what_a_conversation_explored_and_jumps_there(page) -> None:
+    ask(page, "How do vaccines work?")
+    first = item(page, "/turns/0/view/items/0")
+    first.locator("> .head").click()
+    first.locator("> .body > .itemask button").click()  # go deeper, no question typed
+    page.wait_for_selector(".caret")
+    done(page)
+
+    turn = page.locator(".turn-wrap").first  # fold it: the map still finds what's inside
+    turn.hover()
+    turn.locator("> .fold").click()
+    assert turn.locator(".view").count() == 0
+
+    page.get_by_role("button", name="Map").click()
+    panel = page.locator("aside.explore")
+    assert panel.locator("h2").inner_text() == "This conversation"
+    assert panel.locator(".scopes").count() == 0  # no memory: no other conversations to map
+    assert "1 question, 1 more about parts of the answers" in panel.inner_text()
+    top = panel.locator(".qtree > li")
+    assert top.locator("> .qnode .q").inner_text() == "How do vaccines work?"
+    deeper = top.locator("> ol > li > .qnode")
+    assert deeper.locator(".q").inner_text() == "Deeper into Antigen shown"
+
+    deeper.click()  # unfolds the turn, opens the item, scrolls to the answer
+    answer = page.locator('[data-path="/turns/0/view/items/0/more/0"]')
+    answer.wait_for()
+    page.wait_for_function(
+        "() => document.querySelector('[data-path=\"/turns/0/view/items/0/more/0\"]')"
+        "?.classList.contains('flash')"
+    )
+    page.keyboard.press("Escape")
+    assert page.locator("aside.explore").count() == 0
+
+
+class IdeaLLM:
+    """Every answer explains compound interest; one that may build on it does."""
+
+    def __init__(self) -> None:
+        self.payloads: list[dict] = []
+
+    async def stream_complete(self, system, messages, **kwargs):
+        payload = json.loads(messages[0]["content"])
+        self.payloads.append(payload)
+        items = [
+            {"label": "Compound interest", "detail": "Interest earns interest."},
+            {"label": "Time", "detail": "More years, more growth."},
+        ]
+        answer = {
+            "view": {"type": "steps", "items": items},
+            "concepts": [{"name": "compound interest", "summary": "interest on interest"}],
+        }
+        if payload.get("FAMILIAR"):
+            answer["built_on"] = ["compound interest"]
+        text = f"It grows on itself.\n{VIEW_MARKER}\n{json.dumps(answer)}"
+        for i in range(0, len(text), 12):
+            await asyncio.sleep(0.005)
+            yield text[i : i + 12]
+
+
+@pytest.fixture(scope="module")
+def memory_server(tmp_path_factory):
+    from interactloop.memory import Memory
+
+    db = tmp_path_factory.mktemp("e2e-memory") / "e2e.db"
+    store = ThreadStore(db)
+    llm = IdeaLLM()
+    convo = Conversation(store, HarnessResponder(llm), memory=Memory(db))
+    yield from _serve(convo, llm)
+    store.close()
+
+
+def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
+    for pg in _browse(memory_server[0]):
+        ask(pg, "What is compound interest?")
+        first = item(pg, "/turns/0/view/items/0")
+        first.locator("> .head").click()
+        first.locator("> .body > .itemask button").click()  # go deeper, nothing typed
+        pg.wait_for_selector(".caret")
+        done(pg)
+        pg.click(".sidebar .newbtn")
+        pg.wait_for_selector(".hello")
+        ask(pg, "How does compound interest affect loans?")
+        chip = pg.locator(".builds-on .idea-chip")
+        assert "compound interest" in chip.inner_text()
+
+        # The map opens on this conversation's questions; "All ideas" spans them all,
+        # one row each, with where and when it came up.
+        pg.get_by_role("button", name="Map").click()
+        panel = pg.locator("aside.explore")
+        assert panel.locator("h2").inner_text() == "This conversation"
+        assert panel.locator(".qtree > li > .qnode .q").all_inner_texts() == [
+            "How does compound interest affect loans?"
+        ]
+        panel.get_by_role("button", name="All ideas").click()
+        row = panel.locator(".ideas li").first
+        row.wait_for()
+        assert panel.locator(".ideas-head").all_inner_texts() == ["IDEAS"]  # no topics yet
+        assert row.locator(".idea-name").inner_text() == "compound interest"
+        assert row.locator(".meta").inner_text().startswith("4 places · 2 conversations · ")
+        assert row.locator(".sum-text").inner_text() == "interest on interest"
+        row.locator(".idea-row").click()  # its trail, and back to the ideas
+        pg.wait_for_function(
+            "() => document.querySelector('aside.explore h2')?.textContent === 'compound interest'"
+        )
+        panel.get_by_role("button", name="Back").click()
+        row.wait_for()
+
+        pg.keyboard.press("Escape")
+
+        chip.hover()
+        chip.get_by_role("button", name="Where “compound interest” came up over time").click()
+        panel = pg.locator("aside.explore")
+        assert panel.locator("h2").inner_text() == "compound interest"
+        panel.locator(".trail li").nth(3).wait_for()
+        assert "Interest on interest. Came up 4 times in 2 conversations" in panel.inner_text()
+        steps = panel.locator(".trail li")  # newest first
+        assert steps.nth(0).locator(".trail-thread").inner_text() == (
+            "How does compound interest affect loans?"
+        )
+        got = [
+            (
+                steps.nth(i).locator(".q").inner_text(),
+                steps.nth(i).locator(".meta").first.inner_text(),
+            )
+            for i in range(4)
+        ]
+        assert [q for q, _ in got] == [
+            "How does compound interest affect loans?",
+            "Deeper into Compound interest",
+            "Compound interest",  # the item opened
+            "What is compound interest?",
+        ]
+        assert [m.split(" · ")[0] for _, m in got] == [
+            "explained",
+            "went deeper",
+            "opened",
+            "explained",
+        ]
+        assert steps.nth(1).locator(".trail-thread").inner_text() == "What is compound interest?"
+
+        steps.nth(3).locator(".qnode").click()  # opens the first conversation there
+        pg.wait_for_function(
+            "() => document.querySelector('.sidebar li.on .open')?.textContent"
+            " === 'What is compound interest?'"
+        )
+
+        # A third conversation: the idea's row counts it.
+        pg.keyboard.press("Escape")
+        pg.click(".sidebar .newbtn")
+        pg.wait_for_selector(".hello")
+        ask(pg, "Why save early?")
+        pg.get_by_role("button", name="Map").click()
+        panel.get_by_role("button", name="All ideas").click()
+        meta = panel.locator(".ideas li .meta").first
+        pg.wait_for_function(
+            "() => document.querySelector('aside.explore .ideas li .meta')?.textContent"
+            ".startsWith('5 places · 3 conversations')"
+        )
+        assert meta.is_visible()
+
+        # A search is a topic: every place a matching idea came up, across conversations.
+        pg.fill(".sidebar .search", "interest")
+        pg.get_by_role("button", name="See “interest” over time").click()
+        panel = pg.locator("aside.explore")
+        pg.wait_for_function(
+            "() => document.querySelector('aside.explore h2')?.textContent === '“interest” over time'"
+        )
+        panel.locator(".trail li").nth(4).wait_for()
+        assert "5 places in 3 conversations, 1 remembered idea." in panel.inner_text()
+        first_step = panel.locator(".trail li").nth(4)  # the oldest, last
+        assert first_step.locator("mark").first.inner_text().lower() == "compound interest"
+        # The idea's summary is there too, marked as one, apart from what the answer said.
+        assert first_step.locator(".step-sums .sum-tag").inner_text().lower() == "summary"
+        assert first_step.locator(".step-sums .sum-text").inner_text() == "interest on interest"
+        assert first_step.locator(".qnode .sum-text").count() == 0
+        # It goes to what said it: the item inside the answer, opened and flashed.
+        first_step.locator(".qnode").click()
+        pg.wait_for_function(
+            "() => { const el = document.querySelector('.item[data-path=\"/turns/0/view/items/0\"]');"
+            " return el && el.classList.contains('open') && el.classList.contains('flash'); }"
+        )
+        assert panel.locator(".step-ideas").count() == 0  # one idea: not repeated on each step
+        # Scrolled, nothing passes over the panel's title: the timeline's dots are
+        # positioned, and the map's used to paint over it.
+        pg.set_viewport_size({"width": 1100, "height": 420})
+        assert panel.evaluate("el => el.scrollHeight > el.clientHeight + 100")
+        for y in range(20, 200, 15):
+            panel.evaluate(f"el => el.scrollTo(0, {y})")
+            covered = panel.evaluate(
+                """el => {
+                    const head = el.querySelector('.explore-head');
+                    const r = head.getBoundingClientRect();
+                    const out = [];
+                    for (let x = r.left + 2; x < r.right - 2; x += 6) {
+                        const hit = document.elementFromPoint(x, r.top + r.height / 2);
+                        if (!head.contains(hit)) out.push(hit && hit.className);
+                    }
+                    return out;
+                }"""
+            )
+            assert covered == [], (y, covered)
+
+        pg.fill(".sidebar .search", "")  # cleared: the ideas again
+        pg.wait_for_function(
+            "() => document.querySelector('aside.explore h2')?.textContent === 'What you\\'ve explored'"
+        )

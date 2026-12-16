@@ -128,3 +128,45 @@ conversation that used a newer view (panels).
 - Rule: any `scrollIntoView` in an effect is guarded by "did the thing I scroll for actually
   change" (compare to a ref), never by the effect's deps alone. Test it in e2e: scroll to the
   bottom, cause updates, assert scrollTop never went down.
+
+## Check live state before reporting status
+- Said agent-harness PR #81 was "still open" from memory of the session; the user had already merged and released it.
+- Rule: before stating whether a PR is open/merged or a release exists, run `gh pr view` / `gh release list`. Never report status from conversation memory.
+
+## Build the scope the person asked for, not the easiest slice of it
+- Asked for a graph of "what we explored … question x over time" right after talking about
+  ideas across chats; built a Map of the open conversation only, and offered the
+  cross-conversation map as a later extra on a new branch. The user meant across
+  conversations all along.
+- Rule: when a request could be one conversation or all of them, look at what the
+  conversation was about just before (here: memory across chats) and take the wider
+  reading, or ask in one line before building. Never ship the narrow slice as the feature.
+
+## A word in an answer is not the idea being explored there
+- Topic steps linked any answer that used the word ("MoE" inside a fine-tuning answer);
+  then showed the idea's model-written summary as if it were a quote from the answer.
+- Rule: a place counts only where memory recorded the idea as explained or gone deeper
+  into. Show the answer's own sentence and link to it; a summary is labeled as a summary.
+
+## Test new reply fields through a real reply, not by calling the store directly
+- `aka` was tested via `record()`; the reply validator (`views._concepts`) dropped it, so
+  it never reached memory from real answers.
+- Rule: a field the model returns is tested end to end through a reply.
+
+## CI installs only [dev]: optional imports need to be there too
+- Grouping used numpy (brought by [memory]); passed locally, failed in CI where the
+  fallback ran.
+- Rule: when code imports something optional, make sure [dev] installs it, or the tests
+  exercise only the fallback.
+
+## Prefer local and offline; group before listing
+- A flat list of 70 ideas read as noise; a conversations map was unwanted. The user wants
+  the overview to work without internet and without extra LLM calls.
+- Rule: summarize large lists into groups; get labels from the call already being made,
+  never a new one.
+
+## Cutting one view is not cutting its neighbour
+- "No conversations tab" meant the all-conversations map; I also lost the open
+  conversation's question tree, so the Map only listed ideas.
+- Rule: when the user drops a view, remove exactly that one, and say which nearby views
+  stay or go before removing them.

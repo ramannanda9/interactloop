@@ -19,7 +19,8 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from interactloop.conversation import Conversation
+from interactloop.conversation import Conversation, describe_place
+from interactloop.explored import topic as topic_steps
 from interactloop.files import FileError
 
 log = logging.getLogger(__name__)
@@ -138,6 +139,59 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
         except Exception as exc:  # noqa: BLE001 — the embedder failing leaves title search
             log.warning("memory search failed: %r", exc)
             return []
+
+    def described(steps: list[dict]) -> list[dict]:
+        """Each step with what was asked at its place (conversation.describe_place)."""
+        states: dict[str, dict] = {}
+        for step in steps:
+            state = states.setdefault(step["thread"], convo.store.get(step["thread"]))
+            step.update(describe_place(state, step["path"]))
+        return steps
+
+    @app.get("/api/memory/ideas")
+    async def ideas() -> list[dict]:
+        """Every idea remembered, in topics: the broad view of what was explored."""
+        return convo.memory.overview() if convo.memory is not None else []
+
+    @app.get("/api/memory/topic")
+    async def topic(q: str = "", ids: str = "") -> dict:
+        """Where `q` was explored: each place an idea matching it was explained, opened or
+        gone deeper into, with the sentence there about it and where that sentence is.
+        With `ids` (comma-separated) instead: where those ideas were, as one topic."""
+        wanted = {i for i in ids.split(",") if i}
+        if convo.memory is None or not (q.strip() or wanted):
+            return {"query": q, "ideas": [], "steps": []}
+        if wanted:
+            ideas = [k for k in convo.memory.known() if k["id"] in wanted]
+            q = ""
+        else:
+            try:
+                ideas = await convo.memory.matching(q[:200])
+            except Exception as exc:  # noqa: BLE001 — the embedder failing leaves name matches
+                log.warning("topic search failed: %r", exc)
+                ideas = convo.memory.named(q)
+            q = q.strip()[:200]
+        found = topic_steps(
+            convo.store,
+            convo.memory.steps([k["id"] for k in ideas]),
+            q,
+            [n for k in ideas for n in [k["name"], *k["aka"]]],
+            convo.memory.first_seen(),
+        )
+        return {
+            "query": q,
+            "ideas": [{"id": k["id"], "concept": k["name"], "aka": k["aka"]} for k in ideas],
+            "steps": described(found),
+        }
+
+    @app.get("/api/memory/{concept_id}/trail")
+    async def trail(concept_id: str) -> dict:
+        """Where one idea came up over time, each place with what was asked there."""
+        found = convo.memory.trail(concept_id) if convo.memory is not None else None
+        if found is None:
+            raise HTTPException(404, "nothing remembered by that id")
+        described(found["steps"])
+        return found
 
     @app.delete("/api/memory/{concept_id}")
     async def forget(concept_id: str) -> dict:
