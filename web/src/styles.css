@@ -323,6 +323,9 @@
   .explore ol { list-style: none; margin: 0; padding: 0; }
   .qtree, .trail { padding: 0 10px !important; }
   .qtree ol { margin-left: 13px !important; padding-left: 10px !important; border-left: 1px solid var(--line); }
+  .ask-back { margin: -4px 16px 10px; padding: 5px 10px; border-radius: 8px; border: 1px solid var(--line);
+    font-size: 12.5px; color: var(--accent); background: var(--surface); text-align: left; }
+  .ask-back:hover:not(:disabled) { border-color: var(--accent); }
   .scopes { display: flex; gap: 2px; margin: 0 16px 10px; padding: 2px; border-radius: 8px; background: var(--soft); }
   .scopes button { flex: 1; padding: 4px 8px; border-radius: 6px; font-size: 12.5px; color: var(--muted); }
   .scopes button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08); }
@@ -489,5 +492,6 @@
   font: 12.5px/1.5 ui-monospace, Menlo, monospace; white-space: pre; }
 .term .cut { margin: 0; padding: 4px 12px 8px; color: var(--muted); font-size: 12px; }
 .commands { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.chipbtn.back { border-color: var(--accent); color: var(--accent); }
 .chipbtn.cmd { font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; }
 .ask.command, #input.command { font-family: ui-monospace, Menlo, monospace; }

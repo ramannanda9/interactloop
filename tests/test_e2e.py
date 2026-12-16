@@ -296,15 +296,17 @@ def test_full_interaction_loop(page, server) -> None:
     first.locator("> .head").click()
 
     # Go deeper with an empty box, then a typed question; both nest under the item.
+    # Wait for each new entry, not the caret: a fast answer can stream and finish before
+    # the caret is ever seen.
+    more = first.locator("> .body > .more > .more-entry")
     first.locator("> .body > .itemask button").click()
-    page.wait_for_selector(".caret")
+    more.nth(0).wait_for()
     done(page)
     box = first.locator("> .body > .itemask input")
     box.fill("Why this one?")
     box.press("Enter")
-    page.wait_for_selector(".caret")
+    more.nth(1).wait_for()
     done(page)
-    more = first.locator("> .body > .more > .more-entry")
     assert more.count() == 2
     assert more.nth(1).locator("> .ask").inner_text() == "Why this one?"
     assert llm.payloads[-1]["DEEPER"]["question"] == "Why this one?"
@@ -947,3 +949,59 @@ def test_an_idea_shows_its_trail_across_conversations(memory_server) -> None:
         pg.wait_for_function(
             "() => document.querySelector('aside.explore h2')?.textContent === 'What you\\'ve explored'"
         )
+
+
+class RecallLLM:
+    """Explains compound interest; asked what was said about it, cites the recalled place."""
+
+    async def stream_complete(self, system, messages, **kwargs):
+        payload = json.loads(messages[0]["content"])
+        if payload.get("SOURCES"):
+            say, answer = "On that day we went through interest on interest [1].", {}
+        else:
+            say = "It grows on itself."
+            answer = {
+                "concepts": [{"name": "compound interest", "summary": "interest on interest"}]
+            }
+        text = f"{say}\n{VIEW_MARKER}\n{json.dumps({'followups': [], **answer})}"
+        for i in range(0, len(text), 12):
+            await asyncio.sleep(0.005)
+            yield text[i : i + 12]
+
+
+@pytest.fixture(scope="module")
+def recall_server(tmp_path_factory):
+    from interactloop.memory import Memory
+
+    db = tmp_path_factory.mktemp("e2e-recall") / "e2e.db"
+    store = ThreadStore(db)
+    responder = HarnessResponder(RecallLLM())  # recalled on this machine: no lookup model
+    yield from _serve(Conversation(store, responder, memory=Memory(db)), None)
+    store.close()
+
+
+def test_a_recalled_conversation_opens_where_it_was_said(recall_server) -> None:
+    for pg in _browse(recall_server[0]):
+        hello = pg.locator(".hello .chipbtn.back")
+        assert hello.count() == 0  # nothing earlier to look back at yet
+        ask(pg, "What is compound interest?")
+        pg.click(".sidebar .newbtn")
+        pg.wait_for_selector(".hello")
+        assert hello.inner_text() == "What did we talk about recently?"
+
+        # The map's idea asks what was said about it, here; the answer looks back.
+        pg.get_by_role("button", name="Map").click()
+        pg.locator("aside.explore .idea-row").first.click()
+        pg.get_by_role("button", name="Ask what we said about “compound interest”").click()
+        done(pg)
+        assert pg.locator(".turn-wrap .ask").first.inner_text() == (
+            "What did we say about compound interest?"
+        )
+        source = pg.locator(".sources a.earlier")
+        assert source.locator(".host").inner_text().startswith("What is compound interest? · ")
+        pg.locator(".say a.cite").click()  # [1] in the text opens it, in the app
+        pg.wait_for_function(
+            "() => document.querySelector('.sidebar li.on .open')?.textContent"
+            " === 'What is compound interest?'"
+        )
+        assert pg.locator(".turn-wrap").count() == 1

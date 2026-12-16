@@ -10,7 +10,9 @@ the ones that are on for this turn:
   a diagram says that the page's text doesn't);
 - the folder: `grep`, `glob` and `read_file`, read-only, inside the folder, skipping private
   files (see interactloop.files). It never runs commands: when one would help it says so,
-  and the answer can suggest it for the person to run with `! command`.
+  and the answer can suggest it for the person to run with `! command`;
+- their earlier conversations: `recall` (interactloop.recall), with the memory on: what was
+  asked and answered there, by what it was about and when.
 
 It does what a person would: grep for a name and read around it; search, open a result, see
 the "Download CSV" link, follow it; find a version in the folder, then search for it. A
@@ -29,6 +31,7 @@ import contextlib
 import json
 import logging
 import re
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -60,6 +63,8 @@ MAX_RESULTS_TOTAL = 16
 SHOWN_TEXT = 8000  # of a page, in what the agent sees (the answer gets the page as read)
 SHOWN_LINKS = 25
 THIN_PAGE = 400  # less text than this from a download: JavaScript builds the page
+# Earlier conversations
+MAX_RECALLS = 2
 # The folder
 MAX_EXCERPTS = 8
 MAX_EXCERPT_CHARS = 8_000  # one read, as given to the models
@@ -117,6 +122,7 @@ class Trail:
     looks: int = 0
     images: dict[str, str] = field(default_factory=dict)  # figures seen: url -> caption
     question: str = ""  # what a long page is cut around, unless read_page says what it's after
+    recalls: int = 0
 
     def files_full(self) -> bool:
         excerpts = [s for s in self.sources if "path" in s]
@@ -293,6 +299,67 @@ class LookImageTool:
         return f"[{len(self.trail.sources)}] Figure: {caption}\n{seen}"
 
 
+# ── earlier conversations ─────────────────────────────────────────────────────
+
+
+class RecallTool:
+    """Searches earlier conversations: the agent says what about and when, and the places
+    found go to the answer as sources (no link: `place` opens them in the app). The agent
+    gets a line per place, not their text: it has nothing to interpret in them."""
+
+    name = "recall"
+
+    def __init__(self, recall: Any, trail: Trail) -> None:
+        self.recall, self.trail = recall, trail
+
+    async def execute(self, about: str = "", since: str = "", until: str = "", **_: Any) -> str:
+        start, end = _date(since), _date(until, next_day=True)
+        about = str(about or "").strip()
+        if not about and start is None and end is None:
+            return "error: give what it was about, or dates (since/until), or both"
+        if self.trail.recalls >= MAX_RECALLS:
+            return "not recalled: enough for one answer; finish now"
+        self.trail.recalls += 1
+        try:
+            places = await self.recall.find(about, start, end)
+        except Exception as exc:  # noqa: BLE001 — nothing recalled is a note, not a failure
+            log.warning("recall failed: %r", exc)
+            return f"error: couldn't recall ({exc})"
+        lines = []
+        for p in places:
+            key = (p["place"]["thread"], p["place"]["path"])
+            n = next(
+                (
+                    i
+                    for i, s in enumerate(self.trail.sources, 1)
+                    if s.get("place") and (s["place"]["thread"], s["place"]["path"]) == key
+                ),
+                None,
+            )
+            if n is None:
+                self.trail.sources.append(
+                    {"url": "", "title": p["title"], "content": p["content"], "place": p["place"]}
+                )
+                n = len(self.trail.sources)
+            lines.append(f"[{n}] {p['title']}" + (f": {p['gist']}" if p.get("gist") else ""))
+        if not lines:
+            return "nothing found in their earlier conversations"
+        return (
+            "Found (what was said there goes to the reply with these numbers; there's"
+            " nothing more to read):\n" + "\n".join(lines)
+        )
+
+
+def _date(value: Any, next_day: bool = False) -> float | None:
+    """ "2026-12-03" → that day's local midnight in unix seconds (the next day's, for an
+    inclusive end), or None."""
+    try:
+        t = time.strptime(str(value or "").strip()[:10], "%Y-%m-%d")
+    except ValueError:
+        return None
+    return time.mktime(t) + (86400 if next_day else 0)
+
+
 # ── the folder ────────────────────────────────────────────────────────────────
 
 
@@ -362,12 +429,14 @@ class LookupAgent:
         reader: PageReader | None = None,
         files: LocalFiles | None = None,
         meter: UsageMeter | None = None,
+        recall: Any = None,
     ) -> None:
         self._llm = llm
         self.searcher = searcher  # None: no web tools
         self.reader = reader
         self.files = files  # None: no folder tools
         self.meter = meter or UsageMeter()
+        self.recall = recall  # interactloop.recall.Recall; None: no recall tool
 
     async def run(self, brief: dict[str, Any], trail: Trail) -> AsyncIterator[tuple[str, Any]]:
         """Yields ("status", text)* as it goes, then one ("done", {"notes", "ok", "looked"}):
@@ -423,12 +492,15 @@ class LookupAgent:
             tools["grep"] = GrepTool(self.files)
             tools["glob"] = GlobTool(self.files)
             tools["read_file"] = ReadFileTool(self.files, trail)
+        if self.recall is not None:
+            tools["recall"] = RecallTool(self.recall, trail)
         config = AgentConfig(
             agent_id="lookup",
             role="looks things up on the web and in the project folder",
             system_prompt=lookup_system(
                 web="search" in tools,
                 files="grep" in tools,
+                recall="recall" in tools,
                 max_reads=MAX_READS,
                 max_lines=MAX_READ_LINES,
             ),
@@ -475,6 +547,13 @@ class LookupAgent:
             return f"Reading {args.get('path', '')}…"
         if tool == "glob":
             return f"Listing {args.get('pattern', '')} in {folder}…"
+        if tool == "recall":
+            about = str(args.get("about") or "").strip()
+            return (
+                f"Looking back for “{about}”…"
+                if about
+                else "Looking back at earlier conversations…"
+            )
         return ""
 
 

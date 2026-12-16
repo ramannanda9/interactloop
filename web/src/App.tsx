@@ -13,6 +13,10 @@ const EXAMPLES = [
   "How did the internet get started?",
 ];
 
+// With earlier conversations to look back at: shows that you can ask about them.
+const LOOK_BACK = "What did we talk about recently?";
+const RECENT = 14 * 86400; // "recently", as recall reads it
+
 const WIDE = "(min-width: 900px)";
 
 export function App() {
@@ -273,6 +277,8 @@ function UndoToast() {
 
 function Hello() {
   const loop = useLoop();
+  const now = Date.now() / 1000;
+  const back = loop.memory && loop.threads.some((t) => t.id !== loop.threadId && now - t.updated < RECENT);
   return (
     <div className="hello">
       <h2>Ask anything.</h2>
@@ -282,7 +288,12 @@ function Hello() {
       </p>
       {loop.canAnswer ? (
         <div className="chips">
-          {EXAMPLES.map((q) => (
+          {back && (
+            <button className="chipbtn back" title="Looks back at your earlier conversations" onClick={() => loop.ask(LOOK_BACK)}>
+              {LOOK_BACK}
+            </button>
+          )}
+          {EXAMPLES.slice(0, back ? 3 : undefined).map((q) => (
             <button key={q} className="chipbtn" onClick={() => loop.ask(q)}>
               {q}
             </button>

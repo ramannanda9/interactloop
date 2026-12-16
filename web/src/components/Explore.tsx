@@ -65,15 +65,15 @@ export function ExplorePanel() {
         </div>
       )}
       {search ? (
-        <TopicTimeline key={q} q={q} onGo={leave} />
+        <TopicTimeline key={q} q={q} about={q} onGo={leave} />
       ) : e.kind === "conversation" ? (
         <QuestionMap onGo={leave} />
       ) : e.kind === "map" ? (
         <IdeasOverview />
       ) : e.kind === "topic" ? (
-        <TopicTimeline key={e.ids.join()} ids={e.ids} onGo={leave} />
+        <TopicTimeline key={e.ids.join()} ids={e.ids} about={e.name} onGo={leave} />
       ) : (
-        <IdeaTrail key={e.id} id={e.id} onGo={leave} />
+        <IdeaTrail key={e.id} id={e.id} about={e.concept} onGo={leave} />
       )}
     </aside>
   );
@@ -247,7 +247,17 @@ function useDebounced<T>(value: T, ms: number): T {
 
 /** Every place any idea matching the sidebar's search (`q`), or any of a topic's ideas
  * (`ids`), was explored, across conversations, newest first: a topic over time. */
-function TopicTimeline({ q = "", ids, onGo }: { q?: string; ids?: string[]; onGo: () => void }) {
+function TopicTimeline({
+  q = "",
+  ids,
+  about,
+  onGo,
+}: {
+  q?: string;
+  ids?: string[];
+  about: string;
+  onGo: () => void;
+}) {
   const loop = useLoop();
   const [topic, setTopic] = useState<Topic | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -277,6 +287,7 @@ function TopicTimeline({ q = "", ids, onGo }: { q?: string; ids?: string[]; onGo
         {!!topic.ideas.length && `, ${topic.ideas.length} remembered ${topic.ideas.length === 1 ? "idea" : "ideas"}`}.
         {!ids && " Clear the search to see everything."}
       </p>
+      <AskBack about={about} onGo={onGo} />
       <ol className="trail">
         {topic.steps.map((s, i) => (
           <TopicItem
@@ -365,6 +376,23 @@ function TopicItem({
   );
 }
 
+/** Asks, in the open conversation, what was said about this before: the answer looks back
+ * at the earlier conversations (recall) and cites them. */
+function AskBack({ about, onGo }: { about: string; onGo: () => void }) {
+  const loop = useLoop();
+  if (!loop.canAnswer) return null;
+  return (
+    <button
+      className="ask-back"
+      disabled={loop.busy}
+      title="Asks here; the answer looks back at your earlier conversations and links to them"
+      onClick={() => (loop.ask(`What did we say about ${about}?`), onGo())}
+    >
+      Ask what we said about “{about}”
+    </button>
+  );
+}
+
 const KIND: Record<string, string> = {
   asked: "explained",
   explain: "explained a passage",
@@ -372,7 +400,7 @@ const KIND: Record<string, string> = {
   opened: "opened",
 };
 
-function IdeaTrail({ id, onGo }: { id: string; onGo: () => void }) {
+function IdeaTrail({ id, about, onGo }: { id: string; about: string; onGo: () => void }) {
   const loop = useLoop();
   const [trail, setTrail] = useState<Trail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -399,6 +427,7 @@ function IdeaTrail({ id, onGo }: { id: string; onGo: () => void }) {
         Came up {trail.steps.length} {trail.steps.length === 1 ? "time" : "times"}
         {threads > 1 && ` in ${threads} conversations`}, since {day(trail.steps[trail.steps.length - 1].at)}.
       </p>
+      <AskBack about={about} onGo={onGo} />
       <ol className="trail">
         {trail.steps.map((s, i) => (
           <TrailItem key={`${s.thread}${s.path}`} s={s} newThread={i === 0 || trail.steps[i - 1].thread !== s.thread} onGo={onGo} disabled={loop.busy} />

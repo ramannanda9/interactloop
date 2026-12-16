@@ -223,6 +223,7 @@ export function day(unix: number) {
 
 /** Where an answer came from: the files and pages its text cited, in citation order. */
 function Sources({ slot, outputAnchor }: { slot: AnswerT; outputAnchor: string }) {
+  const loop = useLoop();
   const host = (url: string) => {
     try {
       return new URL(url).hostname.replace(/^www\./, "");
@@ -238,22 +239,34 @@ function Sources({ slot, outputAnchor }: { slot: AnswerT; outputAnchor: string }
       <ol>
         {slot.sources!.map((s) => (
           <li key={s.n ?? s.url}>
-            <a
-              href={s.url || (slot.output ? outputAnchor : undefined)}
-              target={s.url ? "_blank" : undefined}
-              rel="noopener noreferrer"
-              title={s.url ? undefined : "What the command printed (above)"}
-            >
-              {s.n && <span className="n">{s.n}</span>}
-              {!s.url || s.url.startsWith("/api/file") ? (
+            {s.place ? (
+              <a
+                href="#"
+                className="earlier"
+                title="Open this earlier conversation there"
+                onClick={(e) => (e.preventDefault(), loop.goTo({ ...s.place!, last: 0 }))}
+              >
+                {s.n && <span className="n">{s.n}</span>}
                 <span className="host file">{s.title}</span>
-              ) : (
-                <>
-                  <span className="host">{host(s.url)}</span>
-                  {s.title && s.title !== s.url && <span className="title">{s.title}</span>}
-                </>
-              )}
-            </a>
+              </a>
+            ) : (
+              <a
+                href={s.url || (slot.output ? outputAnchor : undefined)}
+                target={s.url ? "_blank" : undefined}
+                rel="noopener noreferrer"
+                title={s.url ? undefined : "What the command printed (above)"}
+              >
+                {s.n && <span className="n">{s.n}</span>}
+                {!s.url || s.url.startsWith("/api/file") ? (
+                  <span className="host file">{s.title}</span>
+                ) : (
+                  <>
+                    <span className="host">{host(s.url)}</span>
+                    {s.title && s.title !== s.url && <span className="title">{s.title}</span>}
+                  </>
+                )}
+              </a>
+            )}
           </li>
         ))}
       </ol>
