@@ -303,8 +303,9 @@ class LookImageTool:
 
 
 class RecallTool:
-    """What earlier conversations said: places found by what they were about and when, each
-    a source like a page (no link: `place` opens it in the app)."""
+    """Searches earlier conversations: the agent says what about and when, and the places
+    found go to the answer as sources (no link: `place` opens them in the app). The agent
+    gets a line per place, not their text: it has nothing to interpret in them."""
 
     name = "recall"
 
@@ -340,8 +341,13 @@ class RecallTool:
                     {"url": "", "title": p["title"], "content": p["content"], "place": p["place"]}
                 )
                 n = len(self.trail.sources)
-            lines.append(f"[{n}] {p['title']}\n{p['content']}")
-        return "\n\n".join(lines) or "nothing found in their earlier conversations"
+            lines.append(f"[{n}] {p['title']}" + (f": {p['gist']}" if p.get("gist") else ""))
+        if not lines:
+            return "nothing found in their earlier conversations"
+        return (
+            "Found (what was said there goes to the reply with these numbers; there's"
+            " nothing more to read):\n" + "\n".join(lines)
+        )
 
 
 def _date(value: Any, next_day: bool = False) -> float | None:

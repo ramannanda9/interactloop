@@ -109,10 +109,15 @@ def test_the_tool_numbers_places_once_and_stops_at_its_budget(tmp_path) -> None:
     trail = Trail(sources=[])
     tool = RecallTool(Recall(store, mem, "now", clock), trail)
     out = asyncio.run(tool.execute(about="compound interest", until="2026-12-01"))
-    assert out.startswith("[1] What is compound interest? · 1 Dec 2026\n(from an earlier")
+    # The agent gets a line per place; what was said goes to the answer, as the source.
+    assert out.endswith(
+        "\n[1] What is compound interest? · 1 Dec 2026: asked: What is compound interest?"
+    )
+    assert "Answered:" not in out
+    assert "Answered: It's interest on interest." in trail.sources[0]["content"]
     assert trail.sources[0]["url"] == "" and trail.sources[0]["place"]["thread"] == "money"
     again = asyncio.run(tool.execute(about="compound interest"))
-    assert again.startswith("[1] ") and len(trail.sources) == 1  # the same place: same number
+    assert "\n[1] " in again and len(trail.sources) == 1  # the same place: same number
     assert asyncio.run(tool.execute(about="x")).startswith("not recalled")
     assert asyncio.run(RecallTool(None, Trail(sources=[])).execute()).startswith("error")
 
@@ -173,6 +178,9 @@ def test_when_the_agent_looks_anyway_it_can_recall(tmp_path) -> None:
     assert "Their earlier conversations here" in agent.systems[0]
     statuses = [d["value"] for d in deltas(events) if d["path"].endswith("/status")]
     assert statuses == ["Looking back for “compound interest”…"]
+    assert "Answered:" not in agent.seen(1)  # it searched; it had nothing to read
+    sent = json.loads(answer.calls[0]["messages"][0]["content"])
+    assert "Answered: It's interest on interest." in sent["SOURCES"][0]["content"]
     turn = deltas(events)[-1]["value"]
     assert turn["sources"][0]["place"]["thread"] == "money"
 

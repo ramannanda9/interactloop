@@ -350,8 +350,8 @@ we say about X", "last week", "the other day", "remind me", "that chart you show
 "recap what we covered". Not for anything else: the CONVERSATION already holds this one.
 - recall {"about": "what it was about, in a few words; leave out the dates", "since":
   "YYYY-MM-DD", "until": "YYYY-MM-DD (inclusive)"}   each optional, but give about or dates
-  places in earlier conversations, newest first: what was asked there and what the answer
-  said and showed, numbered like other sources
+  places in earlier conversations, newest first, one line each (numbered like other
+  sources); what was said there goes to the reply directly, so don't try to read it
 Work the dates out from TODAY ("last week": the seven days before this week began;
 "yesterday"). With only a time ("what did we talk about last week?"), give just the dates.
 """.strip()

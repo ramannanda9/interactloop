@@ -258,8 +258,9 @@ class Recall:
     async def find(
         self, about: str = "", since: float | None = None, until: float | None = None
     ) -> list[dict[str, Any]]:
-        """Newest first, at most MAX_PLACES: each {"title", "content", "place": {thread,
-        path, title}, "at"}. `since`/`until`: unix seconds (until exclusive)."""
+        """Newest first, at most MAX_PLACES: each {"title", "content", "gist" (a line on
+        what was asked there), "place": {thread, path, title}, "at"}. `since`/`until`: unix
+        seconds (until exclusive)."""
         about = re.sub(r"\s+", " ", about or "").strip()[:200]
 
         def within(ts: float | None) -> bool:
@@ -332,9 +333,17 @@ def _place(state: dict, tid: str, title: str, path: str, at: float) -> dict[str,
         if isinstance(node.get("view"), dict):
             shown = json.dumps(_outline(node["view"]), ensure_ascii=False)
             lines.append(f"Showed: {_cut(shown, MAX_SAID)}")
+    gist = (
+        f"opened “{node['label']}”"
+        if "label" in node and "say" not in node
+        else f"asked about “{asked['under']}”: {asked['asked'] or 'go deeper'}"
+        if asked["under"]
+        else f"asked: {asked['asked']}"
+    )
     return {
         "title": f"{title} · {day(at)}",
         "content": "\n".join(lines),
+        "gist": _cut(gist, 140),
         "place": {"thread": tid, "path": path, "title": title},
         "at": at,
     }
@@ -365,6 +374,7 @@ def _conversation(
     return {
         "title": f"{title} · {day(at)}",
         "content": "\n".join(lines),
+        "gist": _cut(f"{len(asked)} questions, from: {asked[0][2:]}" if asked else "", 140),
         "place": {"thread": tid, "path": "/turns/0", "title": title},
         "at": at,
     }
