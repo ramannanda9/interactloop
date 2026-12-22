@@ -5,7 +5,7 @@ Talk to an LLM without getting a wall of text back. When an answer has a shape, 
 a chart, a timeline, a tree of parts (drawn as a map when it's broad), a scatter of how two
 numbers relate, a bar of how a whole splits into parts, a diagram (flowchart with boxed
 stages like "block ×10", sequence of messages, state machine; press play to watch a
-flow run step by step), or sliders to play "what if".
+flow run step by step), a roundup of headlines that open (the news, what's new, what studies say), or sliders to play "what if".
 A breakdown of something big (an architecture, a company) gets two or three of these
 together: its layout, its numbers, its trade-offs. Formulas render as math. When talking is enough
 (a correction, a quick fact), it's just a few sentences, and fixed code comes back with the
@@ -80,7 +80,7 @@ search. Add sources in `~/.interactloop/config.toml`:
 [search]
 mode = "auto"         # auto: search when a question needs it | off
 builtin = true        # the model's own search, when it has one
-max_searches = 2      # per answer (a query sent to two sources counts once)
+max_searches = 5      # at most, per answer (a query sent to two sources counts once)
 fetch = true          # read pasted links
 cache_minutes = 60    # reuse a search's results this long, kept in the app's SQLite file (0: never)
 
@@ -211,7 +211,7 @@ get a command run, and nothing runs that you didn't type or send.
 
 | Piece | What it does |
 |---|---|
-| `views.py` | The fixed view catalog — `steps`, `timeline`, `compare`, `tree`, `chart`, `scatter`, `share`, `whatif`, `diagram`, `cards`, and `panels` (2-3 of them together) — and strict validation. The model fills a view; it never invents layout. What-if formulas are a whitelisted arithmetic expression, checked over every slider's full range. |
+| `views.py` | The fixed view catalog — `steps`, `timeline`, `compare`, `tree`, `chart`, `scatter`, `share`, `whatif`, `diagram`, `roundup`, `cards`, and `panels` (2-3 of them together) — and strict validation. The model fills a view; it never invents layout. What-if formulas are a whitelisted arithmetic expression, checked over every slider's full range. |
 | `web/src/lib/mermaid.ts` | Diagram JSON → Mermaid source. The model never writes Mermaid; ids and escaping are ours, so diagrams can't fail to parse. Mermaid and KaTeX load only when an answer needs them. |
 | `web/src/lib/walk.ts`, `views/Walk.tsx` | A diagram's `walk` played as an animation: each step lights a node or group, a dot runs along the arrow, the note says what happens; a repeated block plays its passes (all up to 3, else the first two and the last). |
 | `llm/responder.py` | One call per turn. The model writes the line, a marker, then the view JSON; the line streams token by token, the view is validated, and a bad view gets one repair call (the line on screen is kept). |

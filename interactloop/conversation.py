@@ -56,7 +56,7 @@ MAX_CODE_CONTEXT = 8000  # characters of earlier code per request
 
 # A tappable item: one of the lists a view is made of, at any nesting depth.
 _ITEM_PATH = re.compile(
-    r"^/turns/\d+(?:/view|/(?:more|panels|items|rows|children|notes|nodes|edges|points|bars|parts)"
+    r"^/turns/\d+(?:/view|/(?:more|panels|sections|items|rows|children|notes|nodes|edges|points|bars|parts)"
     r"/\d+)*$"
 )
 _ITEM_LISTS = {"items", "rows", "children", "notes", "nodes", "edges", "points", "parts"}
@@ -548,7 +548,7 @@ def _code_nodes(node: Any, path: str) -> list[tuple[str, dict]]:
     elif isinstance(node, dict):
         if isinstance(node.get("code"), str):
             found.append((path, node))
-        for key in ("view", "panels", "more", *_ITEM_LISTS):
+        for key in ("view", "panels", "sections", "more", *_ITEM_LISTS):
             if key in node:
                 found += _code_nodes(node[key], f"{path}/{key}")
     return found
@@ -597,6 +597,11 @@ def _outline(view: dict) -> dict[str, Any]:
     for key in ("items", "rows", "notes", "points"):
         if view.get(key):
             out[key] = [it["label"] for it in view[key]]
+    if view.get("sections"):  # a roundup
+        out["sections"] = [
+            {"title": s.get("title", ""), "items": [it["label"] for it in s["items"]]}
+            for s in view["sections"]
+        ]
     if view["type"] == "share":
         out["bars"] = [
             {"label": b["label"], "parts": [p["label"] for p in b["parts"]]} for b in view["bars"]

@@ -170,3 +170,11 @@ conversation that used a newer view (panels).
   conversation's question tree, so the Map only listed ideas.
 - Rule: when the user drops a view, remove exactly that one, and say which nearby views
   stay or go before removing them.
+
+## Fix a general prompt with a general rule, not a topic's name
+- The model overused a roundup's larger first item, so I wrote "only for the news"; then
+  proposed a news-only freshness cutoff. The user: "are we making news specific prompts, if
+  not then why hardcode?"
+- Rule: a prompt rule names the property that matters (how fresh the question needs it, how
+  many subjects it covers); a topic appears only as an example. If the general wording
+  doesn't work in real runs, drop the feature rather than special-case a topic.

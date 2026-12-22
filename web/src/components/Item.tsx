@@ -9,8 +9,21 @@ import { RichText } from "./RichText";
  * One tappable item: label row → detail (+ code) → its own little thread of answers asked
  * about it → a box to ask about it (empty = "go deeper"). Everything stays nested in place.
  * `head` goes before the label (step number, date); `row` replaces the label (compare cells).
+ * `about` names the item in its ask box when the label is too long to.
  */
-export function Item({ item, path, head, row }: { item: ItemT; path: string; head?: ReactNode; row?: ReactNode }) {
+export function Item({
+  item,
+  path,
+  head,
+  row,
+  about,
+}: {
+  item: ItemT;
+  path: string;
+  head?: ReactNode;
+  row?: ReactNode;
+  about?: string;
+}) {
   const loop = useLoop();
   const open = loop.isOpen(path);
   const more = item.more ?? [];
@@ -43,14 +56,14 @@ export function Item({ item, path, head, row }: { item: ItemT; path: string; hea
               ))}
             </div>
           )}
-          <ItemAsk item={item} path={path} />
+          <ItemAsk item={item} path={path} about={about ?? `“${item.label}”`} />
         </div>
       )}
     </div>
   );
 }
 
-function ItemAsk({ item, path }: { item: ItemT; path: string }) {
+function ItemAsk({ item, path, about }: { item: ItemT; path: string; about: string }) {
   const loop = useLoop();
   const text = loop.draft(path);
   const disabled = loop.busy || !loop.canAnswer;
@@ -64,7 +77,7 @@ function ItemAsk({ item, path }: { item: ItemT; path: string }) {
     >
       <input
         value={text}
-        placeholder={`Ask about “${item.label}”…`}
+        placeholder={`Ask about ${about}…`}
         aria-label={`Ask about ${item.label}`}
         disabled={disabled}
         onChange={(e) => loop.setDraft(path, e.target.value)}

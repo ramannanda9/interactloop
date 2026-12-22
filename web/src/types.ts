@@ -10,6 +10,14 @@ export interface Item {
 
 export interface Steps { type: "steps"; title?: string; items: Item[] }
 export interface Cards { type: "cards"; title?: string; items: Item[] }
+/** Separate findings (news, what's new) as headlines, in sections.
+ * "stories" is its first name, still in saved conversations. */
+export interface Finding extends Item { when?: string }
+export interface Roundup {
+  type: "roundup" | "stories";
+  title?: string;
+  sections: { title?: string; items: Finding[] }[];
+}
 export interface Timeline { type: "timeline"; title?: string; items: (Item & { when: string })[] }
 export interface TreeItem extends Item { children?: TreeItem[] }
 export interface Tree { type: "tree"; title?: string; root?: string; items: TreeItem[] }
@@ -88,7 +96,7 @@ export interface DiagramGroup { id: string; label: string; nodes: string[]; repe
 /** Two or three views shown together, each with its own title. Never nested. */
 export interface Panels { type: "panels"; title?: string; panels: View[] }
 
-export type View = Steps | Cards | Timeline | Tree | Compare | Chart | Scatter | Share | WhatIf | Diagram | Panels;
+export type View = Steps | Cards | Roundup | Timeline | Tree | Compare | Chart | Scatter | Share | WhatIf | Diagram | Panels;
 
 /**
  * A turn, or an answer stored under an item. `pending` while it streams. The view is

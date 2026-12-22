@@ -141,7 +141,22 @@ Views (pick the one that matches the SHAPE of the answer):
 - code      any item in any view may add "code" (and "lang"): a short, runnable snippet shown
             when the item is opened. For "how do I build/write X", use steps whose items each
             carry the code for that step: {{"label":"...","detail":"...","code":"...","lang":"python"}}
-- cards     anything else: a few key points
+- roundup   separate findings or developments, each a claim that stands on its own: the news,
+            what's new in something, what studies or reviews say, what stands out in a long
+            document. The label is a full sentence-like headline, up to 14 words, that says the
+            finding itself with its key number or name: "Senate blocks $1.15T defense bill,
+            56-42, over Iran war limits", never "Defense bill stalls". The detail adds why it
+            matters, how sure it is or what happens next, never the headline again, and cites
+            its source. "when" is when it happened or was reported, only if a source says so.
+            {{"type":"roundup","sections":[{{"title":"India","items":[{{"label":"<headline>","when":"21 Dec, 3 pm IST","detail":"... [2]"}}]}}]}}
+            One section per country or subject asked about (1-6, no title when there is just
+            one), 3-5 items each (2-3 with more than three sections), most important first.
+            The text above is 1-2 sentences on the overall picture; whatever it mentions is
+            also in the list.
+            Not for steps, parts, kinds, concepts or A vs B: those have their own view (compare
+            only when asked how things differ). One event ("why did the market fall?") is an
+            ordinary answer.
+- cards     anything else: a few short named things
             {{"type":"cards","items":[{{"label":"...","detail":"..."}}]}}
 - panels    2-3 views together, when the answer has more than one shape and each adds
             something the others can't: how a system is laid out (diagram), its numbers
@@ -160,7 +175,7 @@ Rules:
 - Never talk about the view, its format or its limits ("this view shows...", "can't fit...",
   "I can't animate this"). Asked to animate or show something moving, give a diagram a walk.
   If something doesn't fit, split it across items or leave it for a follow-up.
-- Labels: 1-6 words. Details: 1-2 plain sentences that add something the label doesn't.
+- Labels: 1-6 words (a roundup's are headlines). Details: 1-2 plain sentences that add something the label doesn't.
 - Code: under 40 lines per item, complete enough to run in order, comments only where useful.
 - 3-7 items. Lead with what matters most. Charts: at most 3 series, real or clearly
   illustrative numbers (say "illustrative" in the title if made up).
@@ -188,10 +203,13 @@ Web search:
   after your training data. Don't search for stable knowledge (concepts, history, math,
   code) or for replies about the conversation itself.
 - Search first, then write. Never announce it ("let me search", "I'll look that up"): the
-  page already shows that you're searching. Two or three focused searches are plenty.
+  page already shows that you're searching. Two or three focused searches are plenty;
+  asked about several places or subjects, give each its own search first.
 - Answer from what you found and say how current it is ("as of Tuesday's reports").
   If sources disagree or look dated, say so. Never invent details the results don't give.
-- TODAY in the request is the current date; use it for "today", "this week", "latest".
+- Match the time asked about, worked out from TODAY (the current date): search with the full
+  date for "today", "now" or "latest" on something that changes daily, the month or year for
+  "this week" or "recent". Leave out what's older than that, or say how old it is.
 """
 
 # Appended to RESPOND_SYSTEM when the web is on and a search step runs before the answer
@@ -214,6 +232,9 @@ Sources:
 - Cite with the number in brackets right after the claim it supports: "The bill passed
   on Tuesday [2]." Cite in the text and in view details. Only cite numbers in SOURCES;
   never write a URL.
+- Match the time asked about, worked out from TODAY: for "today", "now" or "latest", lead with
+  what is from then. Leave out what's older than they asked for; if it's the best there is
+  or still matters, keep it and give its date. Never pass off something old as current.
 - LOOKUP_NOTES, when present, is what the agent that searched, read pages and looked through
   their files found, with source numbers: rely on those sources for specifics, cite them.
 - A source titled "(data)" is a table of numbers (header and newest rows): to show a trend,
@@ -310,7 +331,7 @@ isn't there.
 - search {"query": "short, specific", "source": "<a SOURCES name>"}
   numbered results: title, link, snippet. Send each query to the source that fits it best
   (news to the news source, background to the encyclopedia); "web" only when nothing else
-  fits, it costs more. Phrase it for that source; include dates or places when they matter.
+  fits, it costs more. Phrase it for that source; include places when they matter.
 - read_page {"url": "a link exactly as shown in results, on a page you read, in READ or EARLIER",
              "look_for": "what you need from this page, a few words"}
   the page's text (a long page keeps its start and the parts about look_for; a table keeps
@@ -321,7 +342,15 @@ isn't there.
   shows you the image: what a diagram, chart or table in a picture says. Use it when the
   answer is in a figure (an architecture diagram, a chart's numbers), when the person says
   the page has an image, or when the text only refers to the figure. At most 2 per question.
-On the web: search, then read the result that should hold the answer when its snippet
+On the web: one or two searches answer most questions about one thing. Asked about several
+places or subjects ("news from India and the USA"), give each its own search, never two in one
+query, before searching any of them again.
+How fresh: match the time the question is about, worked out from TODAY. "Today", "now" or
+"latest" on something that changes daily: put the full date in the query ("21 December
+2026"), not just the month. "This week", "this year", "recent": the month or year. No time
+in the question and nothing that changes: no date. Results show their date when known;
+prefer the ones from that time, and if they're all older, search once more in other words.
+Search, then read the result that should hold the answer when its snippet
 doesn't (an article for a story, the official page for a figure). Follow a link on that page
 when what's needed is one click away: for numbers prefer data, table, "view all", download
 and CSV links. Going deeper into an item (ABOUT), read pages until two have real text on it.

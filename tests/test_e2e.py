@@ -10,6 +10,7 @@ import json
 import socket
 import threading
 import time
+from functools import partial
 
 import pytest
 
@@ -129,6 +130,23 @@ SHARE = {
         }
     ],
 }
+NEWS = {
+    "type": "roundup",
+    "sections": [
+        {
+            "title": "India",
+            "items": [
+                {
+                    "label": "Parliament's winter session opens with a protest over tribal rights",
+                    "detail": "It may delay three GST bills [1].",
+                    "when": "21 Dec",
+                },
+                {"label": "SpiceJet cancels every flight to 31 December", "detail": "No pay."},
+            ],
+        },
+        {"title": "US", "items": [{"label": "Senate blocks defense bill", "detail": "56-42."}]},
+    ],
+}
 CARDS = {"type": "cards", "items": [{"label": "B cells", "detail": "Make antibodies."}]}
 
 
@@ -158,6 +176,8 @@ class FakeLLM:
             return
         if "SOURCES" in payload:  # a page the person linked was read
             text = f"The bank held rates at 5% [1], and nothing else [7].\n{VIEW_MARKER}\n{{}}"
+            if "headlines" in q:
+                text = f"A tense day.\n{VIEW_MARKER}\n{json.dumps({'view': NEWS})}"
             for i in range(0, len(text), 12):
                 await asyncio.sleep(0.005)
                 yield text[i : i + 12]
@@ -523,6 +543,44 @@ def test_a_pasted_link_is_read_and_cited(page) -> None:
     assert cite.get_attribute("title") == "Rates held"
     source = page.locator(".sources a")
     assert source.count() == 1 and source.locator(".n").inner_text() == "1"
+
+
+def test_news_is_headlines_that_open_in_place(page) -> None:
+    page.click(".sidebar .newbtn")
+    ask(page, "The headlines in https://bank.example/rates please")
+    lead = item(page, "/turns/0/view/sections/0/items/0")
+    second = item(page, "/turns/0/view/sections/0/items/1")
+    # Closed, it already says what happened, where it was reported and when.
+    assert lead.locator(".lbl").inner_text().endswith("over tribal rights")
+    assert lead.locator(".byline").inner_text() == "bank.example · 21 Dec"
+    assert second.locator(".byline").count() == 0  # cites nothing: no source is claimed
+    assert page.locator(".roundup-title").all_inner_texts() == ["India", "US"]
+    lead.locator("> .head").click()
+    assert "delay three GST bills" in lead.locator(".detail").inner_text()
+    lead.locator("> .body > .itemask input").fill("Which bills?")
+    lead.locator("> .body > .itemask button").click()
+    lead.locator(".more-entry").wait_for()
+    done(page)
+    assert page.locator(".turn-wrap").count() == 1  # answered under the story
+
+
+def _fulfill(body, route) -> None:
+    route.fulfill(json=body)
+
+
+def test_a_roundup_names_file_sources_and_its_first_name_still_draws(page) -> None:
+    """The view's first name, "stories", is in saved conversations."""
+    page.click(".sidebar .newbtn")
+    ask(page, "How do vaccines work?")
+    source = {"n": 1, "url": "/api/file?path=src/a.py#L3", "title": "src/a.py:3-9"}
+    for kind in ("roundup", "stories"):
+        view = {"type": kind, "sections": NEWS["sections"]}
+        saved = {"id": "x", "ask": "q", "say": "s", "view": view, "sources": [source]}
+        page.route("**/api/threads/*", partial(_fulfill, {"turns": [saved], "opened": []}))
+        page.reload()  # the conversation, as if it had been saved with this view
+        page.locator(".roundup").wait_for()
+        assert page.locator(".byline").first.inner_text() == "src/a.py:3-9 · 21 Dec"
+        page.unroute("**/api/threads/*")
 
 
 def test_web_off_for_a_conversation_searches_nothing(page, server) -> None:
