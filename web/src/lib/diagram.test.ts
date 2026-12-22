@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { splitMath } from "./math";
 import { esc, nodeIndex, toMermaid } from "./mermaid";
 import { edgeEnds, walkFrames } from "./walk";
 import type { Diagram } from "../types";
@@ -73,18 +72,6 @@ describe("toMermaid", () => {
     expect(nodeIndex(el("flowchart-n3-12"))).toBe(3);
     expect(nodeIndex(el("state-n0-4"))).toBe(0);
     expect(nodeIndex(el("something-else"))).toBeNull();
-  });
-});
-
-describe("splitMath", () => {
-  it("finds inline and display math, never dollars", () => {
-    expect(splitMath("Scale by \\(\\sqrt{d_k}\\) costs $5:\\[ a^2 \\]")).toEqual([
-      { text: "Scale by " },
-      { tex: "\\sqrt{d_k}", display: false },
-      { text: " costs $5:" },
-      { tex: "a^2", display: true },
-    ]);
-    expect(splitMath("no math, $3 and \\( unclosed")).toEqual([{ text: "no math, $3 and \\( unclosed" }]);
   });
 });
 

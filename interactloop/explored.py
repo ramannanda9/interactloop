@@ -93,6 +93,7 @@ def _view_text(value: Any, path: str, item: str) -> Iterator[tuple[str, str]]:
 
 
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
+_BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+")  # a list item's marker: not part of what it says
 _MATH = re.compile(r"\\\(.+?\\\)|\\\[.+?\\\]", re.DOTALL)  # \( … \) and \[ … \], as the page draws
 
 
@@ -106,7 +107,7 @@ def _sentences(text: str) -> list[str]:
 
     masked = _MATH.sub(hide, text)
     return [
-        re.sub("\x00(\\d+)\x00", lambda m: spans[int(m.group(1))], part)
+        re.sub("\x00(\\d+)\x00", lambda m: spans[int(m.group(1))], _BULLET.sub("", part))
         for part in _SENTENCE.split(masked)
     ]
 

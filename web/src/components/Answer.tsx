@@ -5,7 +5,7 @@ import { get } from "../lib/paths";
 import { useLoop } from "../loop";
 import type { Answer as AnswerT, CommandOutput } from "../types";
 import { CodeBlock } from "./CodeBlock";
-import { Cites, RichText } from "./RichText";
+import { Cites, Prose } from "./RichText";
 import { View } from "./View";
 
 /**
@@ -24,7 +24,7 @@ export function Answer({
   itemPath?: string;
 }) {
   const loop = useLoop();
-  const sayRef = useRef<HTMLParagraphElement>(null);
+  const sayRef = useRef<HTMLDivElement>(null);
   const streaming = loop.streaming?.path === path ? loop.streaming.text : null;
   const say = slot.pending ? (streaming ?? slot.say) : slot.say;
 
@@ -54,13 +54,13 @@ export function Answer({
     <Cites.Provider value={cites}>
     <div className="turn">
       {slot.output && <Output id={`out-${slot.id}`} out={slot.output} />}
-      <p
+      <div
         ref={sayRef}
         className={`say${itemPath ? " small" : say.length > 320 ? " long" : ""}${slot.pending ? " caret" : ""}`}
         data-path={path}
       >
-        {paragraphs(say, path)}
-      </p>
+        <Prose text={say} path={path} />
+      </div>
       {slot.pending ? (
         <>
           {slot.status && !slot.output && (
@@ -151,18 +151,6 @@ function Code({ slot }: { slot: AnswerT }) {
       <CodeBlock code={slot.code!} lang={slot.lang} changed={changed} />
     </div>
   );
-}
-
-/** Blank-line separated paragraphs; a single paragraph stays one plain text run. Each
- * paragraph is a place a link can go to ("<answer path>#p<n>", as explored.py splits). */
-function paragraphs(text: string, path: string) {
-  const paras = text.split(/\n\s*\n/);
-  if (paras.length === 1) return <RichText text={text} />;
-  return paras.map((p, i) => (
-    <span key={i} className="para" data-path={`${path}#p${i}`}>
-      <RichText text={p} />
-    </span>
-  ));
 }
 
 /** Ideas from earlier conversations this answer built on: each opens where it came up. */

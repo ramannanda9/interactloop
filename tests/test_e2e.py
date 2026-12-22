@@ -189,9 +189,7 @@ class FakeLLM:
         elif "using x" in q:  # a correction: text only, plus a fix to the earlier code
             fix = {"code": "x = 1\nx += 1\nprint(x)", "lang": "python"}
             fix["fixes"] = "/turns/0/view/items/0"
-            text = (
-                f"Right, **`x` never** changed.\n\nNow it *does*.\n{VIEW_MARKER}\n{json.dumps(fix)}"
-            )
+            text = f"Right, **`x` never** changed.\n\nNow it *does*.\n- `x` is 1\n- so is **y**\n{VIEW_MARKER}\n{json.dumps(fix)}"
             for i in range(0, len(text), 12):
                 await asyncio.sleep(0.005)
                 yield text[i : i + 12]
@@ -378,7 +376,8 @@ def test_full_interaction_loop(page, server) -> None:
         "Now it does.",
     ]
     say = page.locator(".turn-wrap").last.locator(".say")
-    assert say.locator("strong").inner_text() == "x never"
+    assert say.locator("strong").all_inner_texts() == ["x never", "y"]
+    assert say.locator("ul > li").all_inner_texts() == ["x is 1", "so is y"]
     assert say.locator("strong code").count() == 1 and say.locator("em").inner_text() == "does"
     assert fix.locator(".fixnote").inner_text() == "Fixed “Antigen shown” · 1 line changed"
     assert fix.locator(".line.changed").all_inner_texts() == ["x += 1"]

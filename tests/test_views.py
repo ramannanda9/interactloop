@@ -151,9 +151,9 @@ def test_a_view_is_optional_and_answers_may_carry_code() -> None:
     assert "fixes" not in validate_answer({"fixes": "/turns/0"})  # nothing to fix with
 
 
-def test_text_keeps_paragraphs_but_not_ragged_whitespace() -> None:
-    assert clean_say("  You're right.\n  It isn't  used.\n\n\n Here's the fix. ") == (
-        "You're right. It isn't used.\n\nHere's the fix."
+def test_text_keeps_its_lines_and_evens_out_blank_ones() -> None:
+    assert clean_say("  Two reasons:\n- cost\n  - rent\n- time\n \n\nThat's it. ") == (
+        "Two reasons:\n- cost\n  - rent\n- time\n\nThat's it."
     )
 
 

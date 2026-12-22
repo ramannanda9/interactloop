@@ -178,3 +178,10 @@ conversation that used a newer view (panels).
 - Rule: a prompt rule names the property that matters (how fresh the question needs it, how
   many subjects it covers); a topic appears only as an example. If the general wording
   doesn't work in real runs, drop the feature rather than special-case a topic.
+
+## Nested formats need a parser, not another regex
+- One regex for one flat thing (`[2]`) is fine. When formats can sit inside each other (bold
+  in a list item, with code in it), use an established parser with our own rules added.
+- Trigger: about to add a pattern that has to repeat or skip around another pattern.
+- When text looks wrong on the page, check what was saved too: the display fix alone would
+  have missed that saving removed the line breaks of lists.

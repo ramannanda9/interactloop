@@ -644,6 +644,14 @@ def test_the_ideas_overview_is_topics_newest_first(db) -> None:
     assert (money["places"], money["conversations"]) == (2, 1)
 
 
+def test_an_excerpt_from_a_list_is_the_item_without_its_marker() -> None:
+    from interactloop.explored import excerpt, terms
+
+    say = "Two costs:\n- rent is fixed\n2. compound interest grows"
+    got = excerpt([(say, "#p0")], terms("compound interest", []))
+    assert got == ("compound interest grows", "#p0")
+
+
 def test_an_excerpt_never_cuts_math_in_half() -> None:
     from interactloop.explored import closest, excerpt, terms
 

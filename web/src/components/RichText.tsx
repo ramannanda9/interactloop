@@ -1,6 +1,5 @@
-import { createContext, useContext, useEffect, useState } from "react";
-import { splitEmphasis } from "../lib/emphasis";
-import { splitMath } from "../lib/math";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { parseBlocks, parseInline, type Block, type Inline } from "../lib/markdown";
 import { useLoop } from "../loop";
 import type { Source } from "../types";
 
@@ -9,120 +8,107 @@ export const Cites = createContext<Map<number, Source> | null>(null);
 
 type Katex = typeof import("katex");
 let katexLoad: Promise<Katex> | null = null;
+let katex: Katex | null = null;
 
-/** KaTeX loads the first time any text has math; until then the LaTeX shows as typed. */
-function useKatex(needed: boolean): Katex | null {
-  const [k, setK] = useState<Katex | null>(null);
+/** Text on one line, with bold, italic, `code`, math and [n] citations (lib/markdown.ts).
+ * `marks`: words to highlight in the text (not inside math or code). */
+export function RichText({ text, marks = null }: { text: string; marks?: RegExp | null }) {
+  const kids = useMemo(() => parseInline(text), [text]);
+  return <>{spans(kids, marks)}</>;
+}
+
+/** An answer's text: paragraphs and lists. A single paragraph stays one plain run. Each
+ * paragraph is a place a link can go to ("<answer path>#p<n>"). */
+export function Prose({ text, path }: { text: string; path: string }) {
+  const blocks = useMemo(() => parseBlocks(text), [text]);
+  if (blocks.length === 1 && blocks[0].t === "p") return <>{spans(blocks[0].kids)}</>;
+  return <>{blocks.map((b, i) => drawBlock(b, i, path))}</>;
+}
+
+function drawBlock(b: Block, key: number, path: string): ReactNode {
+  const place = (para?: number) => (para === undefined ? undefined : `${path}#p${para}`);
+  if (b.t === "p")
+    return (
+      <p key={key} className="para" data-path={place(b.para)}>
+        {spans(b.kids)}
+      </p>
+    );
+  const items = b.items.map((it, i) => (
+    <li key={i} data-path={place(it.para)}>
+      {it.kids.map((k, n) => (k.t === "p" && n === 0 ? <span key={n}>{spans(k.kids)}</span> : drawBlock(k, n, path)))}
+    </li>
+  ));
+  return b.t === "ul" ? (
+    <ul key={key}>{items}</ul>
+  ) : (
+    <ol key={key} start={b.start}>
+      {items}
+    </ol>
+  );
+}
+
+function spans(kids: Inline[], marks: RegExp | null = null): ReactNode[] {
+  return kids.map((k, i) => {
+    if (k.t === "strong") return <strong key={i}>{spans(k.kids, marks)}</strong>;
+    if (k.t === "em") return <em key={i}>{spans(k.kids, marks)}</em>;
+    if (k.t === "code") return <code key={i}>{k.text}</code>;
+    if (k.t === "math") return <Tex key={i} tex={k.tex} display={k.display} />;
+    if (k.t === "cite") return <Cite key={i} n={k.n} />;
+    if (k.t === "break") return <br key={i} />;
+    return marks ? <span key={i}>{marked(k.text, marks)}</span> : k.text;
+  });
+}
+
+/** Math as native MathML. KaTeX loads the first time any text has some; until then the
+ * LaTeX shows as typed. */
+function Tex({ tex, display }: { tex: string; display: boolean }) {
+  const [k, setK] = useState<Katex | null>(() => katex);
   useEffect(() => {
-    if (!needed || k) return;
+    if (k) return;
     let live = true;
-    (katexLoad ??= import("katex").then((m) => (m.default ?? m) as Katex)).then((mod) => live && setK(() => mod));
+    katexLoad ??= import("katex").then((m) => (katex = (m.default ?? m) as Katex));
+    katexLoad.then((mod) => live && setK(() => mod));
     return () => {
       live = false;
     };
-  }, [needed, k]);
-  return k;
+  }, [k]);
+  if (!k) return <span className="math pending">{tex}</span>;
+  const html = k.renderToString(tex, { output: "mathml", throwOnError: false, displayMode: display });
+  return <span className={display ? "math display" : "math"} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-/** Text with **bold**, *italic*, `inline code` and \( math \) / \[ math \] (rendered as
- * native MathML). `marks`: words to highlight in the text (not inside math or code). */
-export function RichText({ text, marks = null }: { text: string; marks?: RegExp | null }) {
-  const runs = splitEmphasis(text);
-  if (runs.length === 1 && "text" in runs[0]) return <Run text={text} marks={marks} />;
-  return (
-    <>
-      {runs.map((r, i) =>
-        "strong" in r ? (
-          <strong key={i}>
-            <RichText text={r.strong} marks={marks} />
-          </strong>
-        ) : "em" in r ? (
-          <em key={i}>
-            <RichText text={r.em} marks={marks} />
-          </em>
-        ) : (
-          <Run key={i} text={r.text} marks={marks} />
-        ),
-      )}
-    </>
-  );
-}
-
-/** Text of one weight: code, math, citations and marks. */
-function Run({ text, marks }: { text: string; marks: RegExp | null }) {
-  const cites = useContext(Cites);
-  const pieces = splitMath(text);
-  const katex = useKatex(pieces.some((p) => "tex" in p));
-  const withInlineCode = (t: string) => inlineCode(t, cites, marks);
-  if (pieces.length === 1 && "text" in pieces[0]) return <>{withInlineCode(text)}</>;
-  return (
-    <>
-      {pieces.map((p, i) =>
-        "text" in p ? (
-          <span key={i}>{withInlineCode(p.text)}</span>
-        ) : katex ? (
-          <span
-            key={i}
-            className={p.display ? "math display" : "math"}
-            dangerouslySetInnerHTML={{
-              __html: katex.renderToString(p.tex, { output: "mathml", throwOnError: false, displayMode: p.display }),
-            }}
-          />
-        ) : (
-          <span key={i} className="math pending">
-            {p.tex}
-          </span>
-        ),
-      )}
-    </>
-  );
-}
-
-/** `name` renders as code; an unclosed backtick (mid-stream) stays as typed. */
-function inlineCode(text: string, cites: Map<number, Source> | null, marks: RegExp | null = null) {
-  const parts = text.split(/`([^`\n]+)`/);
-  if (parts.length === 1) return marked(withCites(text, cites), marks);
-  return parts.map((p, i) => {
-    if (i % 2) return <code key={i}>{p}</code>;
-    const run = marked(withCites(p, cites), marks);
-    return typeof run === "string" ? run : <span key={i}>{run}</span>;
-  });
-}
-
-/** The matches of `marks` in plain text, as <mark>; anything else as it is. */
-function marked<T>(run: string | T, marks: RegExp | null): string | T | React.ReactNode[] {
-  if (!marks || typeof run !== "string") return run;
-  const out: React.ReactNode[] = [];
+/** The matches of `marks` in plain text, as <mark>. */
+function marked(text: string, marks: RegExp): ReactNode[] {
+  const out: ReactNode[] = [];
   let last = 0;
-  for (const m of run.matchAll(marks)) {
-    out.push(run.slice(last, m.index), <mark key={m.index}>{m[0]}</mark>);
-    last = m.index! + m[0].length;
+  for (const m of text.matchAll(marks)) {
+    out.push(text.slice(last, m.index), <mark key={m.index}>{m[0]}</mark>);
+    last = m.index + m[0].length;
   }
-  if (!out.length) return run;
-  out.push(run.slice(last));
+  out.push(text.slice(last));
   return out;
 }
 
-/** [n] → a small link to source n, when the answer has that source. Otherwise left as typed. */
-function withCites(text: string, cites: Map<number, Source> | null) {
-  if (!cites?.size) return text;
-  const parts = text.split(/\[(\d{1,2})\]/);
-  if (parts.length === 1) return text;
-  return parts.map((p, i) => {
-    if (i % 2 === 0) return p;
-    const src = cites.get(Number(p));
-    if (!src) return `[${p}]`;
-    if (src.place) return <PlaceCite key={i} n={p} src={src} />;
-    return (
-      <a key={i} className="cite" href={src.url || undefined} target={src.url.startsWith("#") ? undefined : "_blank"} rel="noopener noreferrer" title={src.title}>
-        {p}
-      </a>
-    );
-  });
+/** [n] → a small link to source n, when the answer has that source. Otherwise as typed. */
+function Cite({ n }: { n: number }) {
+  const src = useContext(Cites)?.get(n);
+  if (!src) return <>[{n}]</>;
+  if (src.place) return <PlaceCite n={n} src={src} />;
+  return (
+    <a
+      className="cite"
+      href={src.url || undefined}
+      target={src.url.startsWith("#") ? undefined : "_blank"}
+      rel="noopener noreferrer"
+      title={src.title}
+    >
+      {n}
+    </a>
+  );
 }
 
 /** [n] for an earlier conversation: opens it at the spot, in the app. */
-function PlaceCite({ n, src }: { n: string; src: Source }) {
+function PlaceCite({ n, src }: { n: number; src: Source }) {
   const loop = useLoop();
   return (
     <a
