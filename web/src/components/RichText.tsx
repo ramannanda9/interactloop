@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState } from "react";
+import { splitEmphasis } from "../lib/emphasis";
 import { splitMath } from "../lib/math";
 import { useLoop } from "../loop";
 import type { Source } from "../types";
@@ -23,9 +24,32 @@ function useKatex(needed: boolean): Katex | null {
   return k;
 }
 
-/** Plain text with `inline code` and \( math \) / \[ math \] (rendered as native MathML).
- * `marks`: words to highlight in the text (not inside math or code). */
+/** Text with **bold**, *italic*, `inline code` and \( math \) / \[ math \] (rendered as
+ * native MathML). `marks`: words to highlight in the text (not inside math or code). */
 export function RichText({ text, marks = null }: { text: string; marks?: RegExp | null }) {
+  const runs = splitEmphasis(text);
+  if (runs.length === 1 && "text" in runs[0]) return <Run text={text} marks={marks} />;
+  return (
+    <>
+      {runs.map((r, i) =>
+        "strong" in r ? (
+          <strong key={i}>
+            <RichText text={r.strong} marks={marks} />
+          </strong>
+        ) : "em" in r ? (
+          <em key={i}>
+            <RichText text={r.em} marks={marks} />
+          </em>
+        ) : (
+          <Run key={i} text={r.text} marks={marks} />
+        ),
+      )}
+    </>
+  );
+}
+
+/** Text of one weight: code, math, citations and marks. */
+function Run({ text, marks }: { text: string; marks: RegExp | null }) {
   const cites = useContext(Cites);
   const pieces = splitMath(text);
   const katex = useKatex(pieces.some((p) => "tex" in p));
