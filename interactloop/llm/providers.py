@@ -81,7 +81,7 @@ def build_llm(provider: str = "auto", model: str | None = None) -> tuple[Any, st
     if provider == "anthropic":
         from harness.llm.anthropic import AnthropicLLM
 
-        model = model or os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+        model = model or os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-6")
         return AnthropicLLM(model=model), f"anthropic:{model}"
 
     if provider == "openai":
@@ -94,7 +94,7 @@ def build_llm(provider: str = "auto", model: str | None = None) -> tuple[Any, st
         from harness.llm.claude_code import ClaudeCodeLLM
 
         auth = _auth_file("CLAUDE_CODE_AUTH_FILE")
-        model = model or os.environ.get("CLAUDE_CODE_MODEL", "claude-sonnet-5-5")
+        model = model or os.environ.get("CLAUDE_CODE_MODEL", "claude-sonnet-5-6")
         return ClaudeCodeLLM(model=model, auth_file=auth), f"claude-code:{model}"
 
     if provider == "openai-codex":

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from interactloop.llm.json_call import UsageMeter, complete_json
+from interactloop.llm.json_call import JUDGE_TOKENS, UsageMeter, complete_json
 from interactloop.llm.prompts import JUDGE_SYSTEM
 
 
@@ -34,5 +34,5 @@ class HarnessJudge:
             source="interactloop.judge",
             validate=validate,
             meter=self.meter,
-            max_tokens=50,
+            max_tokens=JUDGE_TOKENS,
         )

@@ -67,7 +67,7 @@ class HarnessResponder:
         self,
         llm: Any,
         meter: UsageMeter | None = None,
-        max_tokens: int = 8000,
+        max_tokens: int = 16_000,  # thinking counts toward it
         web_search: bool = True,
         search: WebSearch | None = None,
         config: SearchConfig | None = None,

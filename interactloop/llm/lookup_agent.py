@@ -58,7 +58,7 @@ WALL_TIME = 120.0  # the whole look
 # The web
 MAX_READS = 4  # pages opened
 MAX_LOOKS = 2  # images looked at
-LOOK_TOKENS = 900  # what the model may say about one image
+LOOK_TOKENS = 4000  # thinking and what it says about one image (LOOK_SYSTEM: 200 words)
 MAX_RESULTS_TOTAL = 16
 SHOWN_TEXT = 8000  # of a page, in what the agent sees (the answer gets the page as read)
 SHOWN_LINKS = 25
