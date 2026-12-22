@@ -109,12 +109,13 @@ class ThreadStore:
         )
         self._db.commit()
 
-    def list(self, now: float, limit: int = 100) -> list[dict[str, Any]]:
+    def list(self, now: float, limit: int | None = None) -> list[dict[str, Any]]:
+        """Conversations, newest first: all of them unless `limit`, so none is out of reach."""
         self._purge(now)
         rows = self._db.execute(
             "SELECT id, title, updated FROM threads WHERE deleted IS NULL"
             " ORDER BY updated DESC LIMIT ?",
-            (limit,),
+            (-1 if limit is None else limit,),
         ).fetchall()
         return [{"id": i, "title": t, "updated": u} for i, t, u in rows]
 

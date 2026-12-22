@@ -120,6 +120,8 @@ function MapButton() {
   );
 }
 
+const PAGE = 50; // conversations drawn at first, and added as the list is scrolled
+
 /** Conversations, newest first: open, rename (double-click or ✎), delete (with undo). */
 function Sidebar({ onPick }: { onPick: () => void }) {
   const loop = useLoop();
@@ -128,7 +130,9 @@ function Sidebar({ onPick }: { onPick: () => void }) {
   const setQuery = loop.setSearch;
   const found = useFound(query, loop.memory);
   const searching = !!query.trim();
-  const rows = matchThreads(loop.threads, query, found);
+  const rows = matchThreads(loop.threads, query, found); // of every conversation
+  const [shown, setShown] = useState(PAGE);
+  useEffect(() => setShown(PAGE), [query]);
   return (
     <nav className="sidebar" aria-label="Conversations">
       <button className="newbtn" disabled={loop.busy} onClick={() => (loop.newThread(), onPick())}>
@@ -157,7 +161,7 @@ function Sidebar({ onPick }: { onPick: () => void }) {
       <ul>
         {!loop.threads.length && <li className="none">No conversations yet.</li>}
         {searching && !rows.length && <li className="none">Nothing matches.</li>}
-        {rows.map(({ thread: t, via }) => (
+        {rows.slice(0, shown).map(({ thread: t, via }) => (
           <li key={t.id} className={`${t.id === loop.threadId ? "on" : ""}${via.length ? " has-via" : ""}`}>
             {editing === t.id ? (
               <RenameBox
@@ -210,9 +214,27 @@ function Sidebar({ onPick }: { onPick: () => void }) {
             )}
           </li>
         ))}
+        {rows.length > shown && <ListEnd key={shown} onNear={() => setShown(shown + PAGE)} />}
       </ul>
     </nav>
   );
+}
+
+/** The end of what's drawn of a scrolling list: says when it's about to come into view. */
+function ListEnd({ onNear }: { onNear: () => void }) {
+  const ref = useRef<HTMLLIElement>(null);
+  const near = useRef(onNear);
+  near.current = onNear;
+  useEffect(() => {
+    const el = ref.current!;
+    const seen = new IntersectionObserver((e) => e.some((x) => x.isIntersecting) && near.current(), {
+      root: el.parentElement,
+      rootMargin: "300px",
+    });
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, []);
+  return <li ref={ref} className="list-end" aria-hidden="true" />;
 }
 
 /** Where ideas matching the search came up: asked a moment after typing stops. Titles are

@@ -447,6 +447,27 @@ def test_conversations_sidebar_fold_rename_delete_undo(page) -> None:
     assert page.locator(".toast").count() == 0
 
 
+def test_older_conversations_appear_on_scroll_and_search_finds_them_all(page) -> None:
+    listed = [{"id": f"old{i}", "title": f"Chat {i}", "updated": 1000 - i} for i in range(170)]
+    page.route("**/api/threads", partial(_fulfill, listed))
+    page.reload()
+    rows = page.locator(".sidebar li .open")
+    rows.first.wait_for()
+    assert rows.count() == 50  # drawn as they're scrolled to, not all at once
+    search = page.locator(".sidebar .search")
+    search.fill("Chat 169")  # the oldest, not drawn yet
+    page.wait_for_function("document.querySelectorAll('.sidebar li .open').length === 1")
+    assert rows.inner_text() == "Chat 169"
+    search.fill("")
+    page.wait_for_function("document.querySelectorAll('.sidebar li .open').length === 50")
+    for drawn in (100, 150, 170):
+        page.evaluate("document.querySelector('.sidebar ul').scrollTo(0, 1e6)")
+        page.wait_for_function(
+            f"document.querySelectorAll('.sidebar li .open').length === {drawn}", timeout=5000
+        )
+    assert page.locator(".list-end").count() == 0
+
+
 def test_diagrams_are_tappable_and_math_renders(page) -> None:
     page.click(".sidebar .newbtn")
     ask(page, "How does the TCP handshake work?")

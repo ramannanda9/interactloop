@@ -565,3 +565,11 @@ def test_stopping_mid_search_cancels_the_model_call() -> None:
 
     asyncio.run(go())
     assert llm.cancelled
+
+
+def test_every_conversation_is_listed(store) -> None:
+    for i in range(130):
+        store.put(f"t{i}", {"turns": [{"ask": f"Chat {i}"}], "opened": []}, now=float(i))
+    listed = store.list(now=200.0)
+    assert len(listed) == 130 and listed[-1]["title"] == "Chat 0"
+    assert len(store.list(now=200.0, limit=5)) == 5
