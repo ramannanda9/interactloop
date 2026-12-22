@@ -10,7 +10,7 @@ skipped with a note.
     [search]
     mode = "auto"        # auto: the model decides when to search | off
     builtin = true       # the model's own search tool, when it has one
-    max_searches = 2     # per answer, all rounds and sources together
+    max_searches = 5     # per answer, all rounds and sources together
     fetch = true         # read links pasted into a question
     cache_minutes = 60   # reuse a search's results this long (0: never)
     model = "auto"       # the search agent's model: "auto" | "same" | "<model>" | "<provider>:<model>"
@@ -79,7 +79,7 @@ class SourceConfig:
 class SearchConfig:
     mode: str = "auto"
     builtin: bool = True
-    max_searches: int = 2
+    max_searches: int = 5
     fetch: bool = True
     cache_minutes: int = 60
     # The search agent's model. "auto": a small model where we know one (Haiku on Anthropic
@@ -114,7 +114,7 @@ def parse_search(raw: dict[str, Any], where: str = "config") -> SearchConfig:
     mode = str(raw.get("mode", "auto")).lower()
     if mode not in MODES:
         raise ConfigError(f"{where}: search.mode must be one of {', '.join(MODES)}")
-    max_searches = raw.get("max_searches", 2)
+    max_searches = raw.get("max_searches", SearchConfig.max_searches)
     if not isinstance(max_searches, int) or not 1 <= max_searches <= 10:
         raise ConfigError(f"{where}: search.max_searches must be a whole number from 1 to 10")
     cache_minutes = raw.get("cache_minutes", 60)

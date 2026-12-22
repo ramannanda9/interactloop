@@ -4,7 +4,7 @@ The model picks a view type and fills its data; it never invents layout. Every v
 normalized here (unknown keys dropped, text trimmed) or rejected with a message the
 model can act on when it retries. The client renders exactly these shapes.
 
-Tappable things (steps, events, rows, parts, cards, chart notes, scatter points, the
+Tappable things (steps, events, rows, parts, cards, roundup findings, chart notes, scatter points, the
 parts of a share) all share one shape:
 {"label": short, "detail": 1-2 sentences}. Tapping shows the detail; "go deeper" asks
 for a nested answer that is stored in the item's "more" list. An answer may also have
@@ -20,14 +20,16 @@ from typing import Any
 
 VIEW_TYPES = (
     "steps", "timeline", "compare", "tree", "chart", "scatter", "share", "whatif", "diagram",
-    "cards", "panels",
+    "roundup", "cards", "panels",
 )  # fmt: skip
 DIAGRAM_KINDS = ("flow", "sequence", "state")
 
 MAX_LABEL = 60
+MAX_HEADLINE = 120  # a roundup's label says the finding itself, not a name for it
 MAX_DETAIL = 320
 MAX_SAY = 6000  # a safety bound, not a style rule: length is the model's call
 MAX_ITEMS = 8
+MAX_SECTIONS = 6  # of a roundup: a country or a subject each
 MAX_COMMANDS = 2  # suggested for the person to run in their folder
 MAX_FOLLOWUPS = 3
 MAX_CONCEPTS = 4  # ideas an answer explained, for memory across conversations
@@ -155,7 +157,13 @@ def clean_say(text: str) -> str:
 
 
 def _items(
-    view: dict, key: str = "items", *, extra=None, nested: int = 0, limit: int = MAX_ITEMS
+    view: dict,
+    key: str = "items",
+    *,
+    extra=None,
+    nested: int = 0,
+    limit: int = MAX_ITEMS,
+    max_label: int = MAX_LABEL,
 ) -> list[dict]:
     """Tappable items under view[key]. `nested`: how many levels of "children" each may
     have below it (a tree: 2)."""
@@ -170,7 +178,7 @@ def _items(
         if not isinstance(it, dict):
             raise ViewError(f"{where} must be an object")
         item = {
-            "label": _text(it.get("label"), f"{where}.label", MAX_LABEL),
+            "label": _text(it.get("label"), f"{where}.label", max_label),
             "detail": _text(it.get("detail"), f"{where}.detail", MAX_DETAIL),
         }
         if it.get("code"):
@@ -197,6 +205,45 @@ def _timeline(view: dict) -> dict:
 
 def _cards(view: dict) -> dict:
     return {"items": _items(view)}
+
+
+def _roundup(view: dict) -> dict:
+    """Separate findings or developments (the news, what's new, what studies say), in
+    sections, the most important first. A source isn't a field: the page takes it from the
+    [n] its detail cites, so it can't be made up."""
+    raw = view.get("sections")
+    if raw is None and view.get("items"):  # one section, written without "sections"
+        raw = [{"items": view["items"]}]
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_SECTIONS:
+        raise ViewError(f"view.sections must list 1-{MAX_SECTIONS} sections, each with items")
+
+    def when(it: dict, where: str) -> dict:
+        return {"when": text} if (text := _clip(_opt_text(it.get("when"), 200), 40)) else {}
+
+    sections = []
+    for i, sec in enumerate(raw):
+        if not isinstance(sec, dict):
+            raise ViewError(f"sections[{i}] must be an object")
+        try:
+            items = _items(sec, extra=when, max_label=MAX_HEADLINE)
+        except ViewError as exc:
+            raise ViewError(f"sections[{i}]: {exc}") from None
+        for it in items:
+            _cite_in_detail(it)
+        title = _clip(_opt_text(sec.get("title"), 200), 60)
+        sections.append({**({"title": title} if title else {}), "items": items})
+    return {"sections": sections}
+
+
+_CITES = re.compile(r"\s*\[(\d{1,2})\]")
+
+
+def _cite_in_detail(item: dict) -> None:
+    """A headline is a button, so it can't hold links: its [n] move to the detail."""
+    moved = [n for n in _CITES.findall(item["label"]) if f"[{n}]" not in item["detail"]]
+    item["label"] = _CITES.sub("", item["label"]).strip() or item["label"]
+    if moved:
+        item["detail"] += " " + "".join(f"[{n}]" for n in moved)
 
 
 def _tree(view: dict) -> dict:
@@ -547,6 +594,7 @@ _VALIDATORS = {
     "share": _share,
     "whatif": _whatif,
     "diagram": _diagram,
+    "roundup": _roundup,
     "cards": _cards,
     "panels": _panels,
 }

@@ -59,7 +59,7 @@ WALL_TIME = 120.0  # the whole look
 MAX_READS = 4  # pages opened
 MAX_LOOKS = 2  # images looked at
 LOOK_TOKENS = 4000  # thinking and what it says about one image (LOOK_SYSTEM: 200 words)
-MAX_RESULTS_TOTAL = 16
+MAX_RESULTS_TOTAL = 16  # or every search's results, when more searches are allowed
 SHOWN_TEXT = 8000  # of a page, in what the agent sees (the answer gets the page as read)
 SHOWN_LINKS = 25
 THIN_PAGE = 400  # less text than this from a download: JavaScript builds the page
@@ -118,6 +118,7 @@ class Trail:
     notes: list[str] = field(default_factory=list)
     failed: set[str] = field(default_factory=set)
     searches_left: int = 2
+    max_results: int = MAX_RESULTS_TOTAL
     reads: int = 0
     looks: int = 0
     images: dict[str, str] = field(default_factory=dict)  # figures seen: url -> caption
@@ -169,12 +170,13 @@ class SearchTool:
             self.trail.seen.add(url)
             n = self.trail.number(url)
             if n is None:
-                if len(self.trail.sources) >= MAX_RESULTS_TOTAL:
+                if len(self.trail.sources) >= self.trail.max_results:
                     continue
                 self.trail.sources.append(r)
                 n = len(self.trail.sources)
             snippet = str(r.get("snippet") or "")[:MAX_SNIPPET]
-            lines.append(f"[{n}] {r.get('title') or url}  {url}\n    {snippet}")
+            when = f" ({r['date']})" if r.get("date") else ""
+            lines.append(f"[{n}] {r.get('title') or url}{when}  {url}\n    {snippet}")
         return "\n".join(lines) or ("no results" + (f" ({'; '.join(failed)})" if failed else ""))
 
 

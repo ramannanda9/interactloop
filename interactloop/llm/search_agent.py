@@ -23,9 +23,10 @@ from urllib.parse import urldefrag, urlparse
 
 from interactloop.files import LocalFiles
 from interactloop.llm.json_call import UsageMeter
-from interactloop.llm.lookup_agent import LookupAgent, PageReader, Trail
+from interactloop.llm.lookup_agent import MAX_RESULTS_TOTAL, LookupAgent, PageReader, Trail
 from interactloop.search import (
     MAX_PAGES,
+    PER_QUERY,
     BrowserReader,
     WebSearch,
     check_public,
@@ -159,6 +160,7 @@ class SearchAgent:
             sources=got.sources,
             seen=seen,
             searches_left=self.config.max_searches,
+            max_results=max(MAX_RESULTS_TOTAL, self.config.max_searches * PER_QUERY),
             reads=0,
             question=_focus(payload),
         )

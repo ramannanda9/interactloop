@@ -564,7 +564,32 @@ def test_searches_are_counted_per_source_and_cache_hits_are_free(tmp_path, store
     assert usage["searches"] == {"linkup": 1} and usage["cached"] == 1
     assert usage["calls"] >= 4  # the lookup agent's steps, on its own model
     assert paid.queries == ["q"]
-    assert SearchConfig().max_searches == 2
+    assert SearchConfig().max_searches == 5
+
+
+@needs_harness
+def test_going_deeper_on_a_finding_reads_its_article(store) -> None:  # noqa: F811
+    news = {"followups": [], "view": {"type": "roundup", "sections": [
+        {"title": "India", "items": [{"label": "Parliament opens", "detail": "Day one."}]},
+        {"title": "US", "items": [{"label": "Senate blocks bill", "detail": "By 56-42 [1]."}]},
+    ]}}  # fmt: skip
+    source = FakeSource("news", {"q": [_r(1)]})
+    url = _r(1)["url"]
+    fetch = FakeFetch({url: "<html><body><p>The whole article.</p></body></html>"})
+    agent = ReactLLM(act("search", query="q", source="news"), finish("[1] has it"), finish(""))
+    answer = StreamingLLM(reply("A quiet day.", news), reply("More.", {"followups": []}))
+    convo = Conversation(store, _agent(answer, agent, [source], fetcher=fetch))
+    collect(convo, run_input(message="News?"))
+    path = "/turns/0/view/sections/1/items/0"
+    collect(convo, run_input(action="deeper", path=path, opened=[path]))
+    assert fetch.urls == [url]
+    state = store.get("t1")
+    assert state["opened"] == [path]
+    assert state["turns"][0]["view"]["sections"][1]["items"][0]["more"][0]["say"] == "More."
+    given = json.loads(answer.calls[1]["messages"][0]["content"])
+    assert given["DEEPER"]["inside"]["sections"][0] == {
+        "title": "India", "items": ["Parliament opens"]
+    }  # fmt: skip
 
 
 def test_going_deeper_with_the_web_off_reads_nothing(store) -> None:  # noqa: F811
@@ -685,6 +710,29 @@ def test_searches_stop_at_the_budget_and_never_repeat(store) -> None:  # noqa: F
     assert news.queries == ["a", "b"]
     assert "already searched that" in agent.seen(2)
     assert "search budget is used up" in agent.seen(4)
+
+
+@needs_harness
+def test_the_lookup_sees_how_old_a_result_is(store) -> None:  # noqa: F811
+    news = FakeSource("news", {"q": [{**_r(1), "date": "2026-12-08"}, _r(2)]})
+    agent = ReactLLM(act("search", query="q", source="news"), finish("ok"))
+    answer = StreamingLLM(reply("Here.", {"followups": []}))
+    collect(Conversation(store, _agent(answer, agent, [news])), run_input())
+    assert "[1] Result 1 (2026-12-08)  https://n1.example" in agent.seen(1)
+    assert "[2] Result 2  https://n2.example" in agent.seen(1)
+
+
+@needs_harness
+def test_every_allowed_search_keeps_its_results(store) -> None:  # noqa: F811
+    """News from five places: the last one's results aren't dropped for lack of room."""
+    places = ["india", "usa", "uk", "japan", "brazil"]
+    found = {q: [_r(10 * i + k) for k in range(5)] for i, q in enumerate(places)}
+    agent = ReactLLM(*(act("search", query=q, source="news") for q in places), finish("ok"))
+    answer = StreamingLLM(reply("All five.", {"followups": []}))
+    convo = Conversation(store, _agent(answer, agent, [FakeSource("news", found)]))
+    collect(convo, run_input())
+    given = json.loads(answer.calls[0]["messages"][0]["content"])
+    assert len(given["SOURCES"]) == 25
 
 
 @needs_harness

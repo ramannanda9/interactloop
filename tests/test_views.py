@@ -457,3 +457,40 @@ def test_panels_show_two_or_three_views_together() -> None:
 def test_bad_panels_say_which_one_and_how_to_fix(panels, message) -> None:
     with pytest.raises(ViewError, match=message):
         validate_view({"type": "panels", "panels": panels})
+
+
+def test_roundup_keep_whole_headlines_and_move_citations_to_the_detail() -> None:
+    headline = "Senate blocks $1.15T defense bill, 56-42, over limits on the war with Iran"
+    v = validate_view(
+        {
+            "type": "roundup",
+            "sections": [
+                {
+                    "title": "US",
+                    "items": [
+                        {"label": f"{headline} [9]", "detail": "First since 1961.", "when": "Mon"},
+                        {"label": "Storms snarl travel [7].", "detail": "Until Friday [7]."},
+                    ],
+                }
+            ],
+        }
+    )
+    lead, second = v["sections"][0]["items"]
+    assert lead == {"label": headline, "detail": "First since 1961. [9]", "when": "Mon"}
+    assert second == {"label": "Storms snarl travel.", "detail": "Until Friday [7]."}
+    # One section may come without the wrapper.
+    assert validate_view({"type": "roundup", "items": [ITEM]})["sections"] == [{"items": [ITEM]}]
+
+
+def test_roundup_rejections_say_which_section() -> None:
+    long = {"label": "x" * 121, "detail": "d"}
+    with pytest.raises(ViewError, match=r"sections\[1\]: items\[0\].label"):
+        validate_view({"type": "roundup", "sections": [{"items": [ITEM]}, {"items": [long]}]})
+    with pytest.raises(ViewError, match="1-6 sections"):
+        validate_view({"type": "roundup", "sections": [{"items": [ITEM]}] * 7})
+
+
+def test_roundup_long_dates_end_on_a_word() -> None:
+    item = {**ITEM, "when": "Published 14 November 2026, last updated on 3 December"}
+    out = validate_view({"type": "roundup", "sections": [{"title": "Findings", "items": [item]}]})
+    assert out["sections"][0]["items"][0]["when"] == "Published 14 November 2026, last…"

@@ -1,5 +1,6 @@
 import type { View as ViewT } from "../types";
 import { Cards, Steps, Timeline } from "../views/Lists";
+import { Roundup } from "../views/Roundup";
 import { Compare } from "../views/Compare";
 import { Tree } from "../views/Tree";
 import { Chart } from "../views/Chart";
@@ -47,6 +48,9 @@ function Body({ view, path }: { view: ViewT; path: string }) {
       return <WhatIf view={view} path={path} />;
     case "diagram":
       return <Diagram view={view} path={path} />;
+    case "roundup":
+    case "stories":
+      return <Roundup view={view} path={path} />;
     case "cards":
       return <Cards view={view} path={path} />;
     default:

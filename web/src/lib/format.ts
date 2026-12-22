@@ -37,3 +37,18 @@ export function niceTicks(lo: number, hi: number, count = 5): number[] {
   if (ticks[ticks.length - 1] < hi) ticks.push(+(ticks[ticks.length - 1] + step).toFixed(10));
   return ticks;
 }
+
+/** "https://www.thehindu.com/a/b" → "thehindu.com". */
+export function host(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
+}
+
+/** A source in a few words: a page's site; a file's path, a command or an earlier
+ * conversation by its title. */
+export function sourceName(src: { url: string; title: string }): string {
+  return /^https?:/.test(src.url) ? host(src.url) : src.title;
+}

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { changedLines } from "../lib/diff";
+import { host } from "../lib/format";
 import { get } from "../lib/paths";
 import { useLoop } from "../loop";
 import type { Answer as AnswerT, CommandOutput } from "../types";
@@ -224,13 +225,6 @@ export function day(unix: number) {
 /** Where an answer came from: the files and pages its text cited, in citation order. */
 function Sources({ slot, outputAnchor }: { slot: AnswerT; outputAnchor: string }) {
   const loop = useLoop();
-  const host = (url: string) => {
-    try {
-      return new URL(url).hostname.replace(/^www\./, "");
-    } catch {
-      return url;
-    }
-  };
   return (
     <div className="sources">
       <p className="sources-head" title={slot.searches?.length ? `Searched: ${slot.searches.join(" · ")}` : undefined}>
