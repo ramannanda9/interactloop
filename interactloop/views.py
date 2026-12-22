@@ -141,9 +141,9 @@ def validate_view(view: Any, *, nested: bool = False) -> dict[str, Any]:
 
 
 def clean_say(text: str) -> str:
-    """The streamed text: plain paragraphs (blank-line separated), bounded."""
-    paras = [re.sub(r"\s+", " ", p).strip() for p in re.split(r"\n\s*\n", text)]
-    text = "\n\n".join(p for p in paras if p)
+    """The streamed text as the model wrote it, bounded. Its lines stay: they make the
+    lists the page draws (web/src/lib/markdown.ts). Only blank lines are evened out."""
+    text = re.sub(r"\n\s*\n", "\n\n", text.strip())
     if not text:
         raise ViewError("the answer text before the marker is empty")
     if len(text) <= MAX_SAY:

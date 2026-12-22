@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ExplorePanel } from "./components/Explore";
+import { RichText } from "./components/RichText";
 import { Answer } from "./components/Answer";
 import { turnOf } from "./lib/paths";
 import { mergeFound } from "./lib/search";
@@ -74,7 +75,7 @@ function Turn({ turn, path, last }: { turn: ThreadState["turns"][number]; path: 
       )}
       {folded ? (
         <button className="folded-say" onClick={() => loop.toggleFold(turn.id)}>
-          {turn.say}
+          <RichText text={turn.say} />
         </button>
       ) : (
         <Answer slot={turn} path={path} last={last} />

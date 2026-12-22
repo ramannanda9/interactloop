@@ -48,8 +48,13 @@
   .say { font-size: 19px; line-height: 1.45; letter-spacing: -.01em; margin: 0; }
   .say.small { font-size: 16px; }
   .say.long { font-size: 17px; line-height: 1.55; }
-  .say .para { display: block; }
-  .say .para + .para { margin-top: .55em; }
+  .say :is(p, ul, ol) { margin: 0; }
+  .say > * + :is(p, ul, ol) { margin-top: .55em; }
+  .say :is(ul, ol) { padding-left: 1.35em; }
+  .say ul { list-style: disc; }
+  .say ol { list-style: decimal; }
+  .say li + li, .say li > * + :is(p, ul, ol) { margin-top: .3em; }
+  .say li::marker { color: var(--muted); }
   .say code { font: .85em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--soft);
     border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; }
   .fixnote { margin: 0 0 6px; font-size: 13px; color: var(--muted); }

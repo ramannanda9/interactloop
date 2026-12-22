@@ -167,7 +167,9 @@ Views (pick the one that matches the SHAPE of the answer):
             {{"type":"panels","panels":[{{"type":"diagram","title":"Layout",...}},{{"type":"compare","title":"Numbers",...}}]}}
 
 Rules:
-- Text is plain: no preamble, no headings or lists, no code fences, never "Here's a ...".
+- Text is prose: no preamble, no headings, tables or links, no code fences, never "Here's
+  a ...". **Bold** is for the few words that matter most. A short list ("- " or "1. ", one
+  line per item) is fine when the items are brief; items worth opening go in a view.
   Names from code may be in `backticks`; code itself goes in "code" fields, never the text.
 - Math: write LaTeX between \\( and \\) inline, or \\[ and \\] on its own line, in the text and
   in details (inside JSON strings, escape each backslash). Never use $ for math. Use it
