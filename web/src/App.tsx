@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ExplorePanel } from "./components/Explore";
 import { Answer } from "./components/Answer";
 import { turnOf } from "./lib/paths";
-import { matchThreads } from "./lib/search";
-import { useLoop } from "./loop";
+import { mergeFound } from "./lib/search";
+import { THREADS_PAGE, useLoop } from "./loop";
+import type { ThreadInfo } from "./loop";
 import type { Found, ThreadState } from "./types";
 
 const EXAMPLES = [
@@ -126,9 +127,16 @@ function Sidebar({ onPick }: { onPick: () => void }) {
   const [editing, setEditing] = useState<string | null>(null);
   const query = loop.search;
   const setQuery = loop.setSearch;
-  const found = useFound(query, loop.memory);
   const searching = !!query.trim();
-  const rows = matchThreads(loop.threads, query, found);
+  const { titled, found, more, loading } = useSearch(query);
+  const rows = searching
+    ? mergeFound(titled, found).filter((m) => m.thread.id !== loop.deleted?.id)
+    : loop.threads.map((thread) => ({ thread, via: [] as Found[] }));
+  const older = searching ? more : loop.moreThreads;
+  const list = useRef<HTMLUListElement>(null);
+  useLayoutEffect(() => {
+    if (list.current) list.current.scrollTop = 0; // another search, or none: from the top
+  }, [query]);
   return (
     <nav className="sidebar" aria-label="Conversations">
       <button className="newbtn" disabled={loop.busy} onClick={() => (loop.newThread(), onPick())}>
@@ -154,9 +162,9 @@ function Sidebar({ onPick }: { onPick: () => void }) {
           See “{query.trim()}” over time
         </button>
       )}
-      <ul>
+      <ul ref={list}>
         {!loop.threads.length && <li className="none">No conversations yet.</li>}
-        {searching && !rows.length && <li className="none">Nothing matches.</li>}
+        {searching && !loading && !rows.length && <li className="none">Nothing matches.</li>}
         {rows.map(({ thread: t, via }) => (
           <li key={t.id} className={`${t.id === loop.threadId ? "on" : ""}${via.length ? " has-via" : ""}`}>
             {editing === t.id ? (
@@ -202,7 +210,7 @@ function Sidebar({ onPick }: { onPick: () => void }) {
                   aria-label={`Delete “${t.title}”`}
                   title="Delete"
                   disabled={loop.busy && t.id === loop.threadId}
-                  onClick={() => loop.deleteThread(t.id)}
+                  onClick={() => loop.deleteThread(t)}
                 >
                   ×
                 </button>
@@ -210,33 +218,55 @@ function Sidebar({ onPick }: { onPick: () => void }) {
             )}
           </li>
         ))}
+        {older && <ListEnd key={rows.length} onNear={older} />}
       </ul>
     </nav>
   );
 }
 
-/** Where ideas matching the search came up: asked a moment after typing stops. Titles are
- * matched here as you type; this adds conversations found by what they explained. */
-function useFound(query: string, memory: boolean): Found[] {
-  const [found, setFound] = useState<Found[]>([]);
+/** The end of what's drawn of a scrolling list: says when it's about to come into view. */
+function ListEnd({ onNear }: { onNear: () => void }) {
+  const ref = useRef<HTMLLIElement>(null);
+  const near = useRef(onNear);
+  near.current = onNear;
   useEffect(() => {
-    const q = query.trim();
-    if (!memory || q.length < 2) {
-      setFound([]);
-      return;
-    }
-    const ctl = new AbortController();
-    const t = setTimeout(() => {
-      fetch(`/api/memory/search?q=${encodeURIComponent(q)}`, { signal: ctl.signal })
-        .then((r) => r.json())
-        .then(setFound)
-        .catch(() => {});
-    }, 250);
-    return () => (clearTimeout(t), ctl.abort());
-  }, [query, memory]);
-  return found;
+    const el = ref.current!;
+    const seen = new IntersectionObserver((e) => e.some((x) => x.isIntersecting) && near.current(), {
+      root: el.parentElement,
+      rootMargin: "300px",
+    });
+    seen.observe(el);
+    return () => seen.disconnect();
+  }, []);
+  return <li ref={ref} className="list-end" aria-hidden="true" />;
 }
 
+/** What a search finds, asked a moment after typing stops: conversations by title, of all
+ * there are, and where matching ideas came up. `more` lists further title matches. */
+function useSearch(query: string) {
+  const { memory, threads } = useLoop();
+  const q = query.trim();
+  const [limit, setLimit] = useState(THREADS_PAGE);
+  const [got, setGot] = useState<{ q: string; titled: ThreadInfo[]; found: Found[] }>({ q: "", titled: [], found: [] });
+  useEffect(() => setLimit(THREADS_PAGE), [q]);
+  // `threads` changes after a rename, a delete or an undo: what was found may have too.
+  useEffect(() => {
+    if (!q) return setGot({ q, titled: [], found: [] });
+    const ctl = new AbortController();
+    const ask = (url: string) => fetch(url, { signal: ctl.signal }).then((r) => r.json());
+    const t = setTimeout(() => {
+      const text = encodeURIComponent(q);
+      ask(`/api/threads?q=${text}&limit=${limit}`)
+        .then((titled) => setGot((g) => ({ q, titled, found: g.q === q ? g.found : [] })))
+        .then(() => (memory && q.length > 1 ? ask(`/api/memory/search?q=${text}`) : []))
+        .then((found) => setGot((g) => ({ ...g, found })))
+        .catch(() => {});
+    }, 150);
+    return () => (clearTimeout(t), ctl.abort());
+  }, [q, memory, limit, threads]);
+  const more = got.titled.length >= limit ? () => setLimit(limit + THREADS_PAGE) : null;
+  return { ...got, more, loading: got.q !== q };
+}
 
 function RenameBox({ title, onDone }: { title: string; onDone: (title: string | null) => void }) {
   const [text, setText] = useState(title);

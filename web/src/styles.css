@@ -272,6 +272,7 @@
   .sidebar li.none { padding: 8px 10px; color: var(--muted); font-size: 14px; background: none; }
   .sidebar .open { flex: 1; min-width: 0; text-align: left; padding: 8px 10px; font-size: 14px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sidebar .list-end { height: 1px; }
   .sidebar .act { flex: none; width: 26px; height: 26px; border-radius: 6px; color: var(--muted);
     font-size: 14px; opacity: 0; }
   .sidebar li:hover .act, .sidebar li.on .act, .sidebar .act:focus-visible { opacity: 1; }

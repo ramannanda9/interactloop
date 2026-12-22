@@ -565,3 +565,12 @@ def test_stopping_mid_search_cancels_the_model_call() -> None:
 
     asyncio.run(go())
     assert llm.cancelled
+
+
+def test_the_latest_are_listed_and_a_title_search_covers_them_all(store) -> None:
+    for i, title in enumerate(["Über Impfstoffe", *(f"Chat {n}" for n in range(1, 130))]):
+        store.put(f"t{i}", {"turns": [{"ask": title}], "opened": []}, now=float(i))
+    assert [t["title"] for t in store.list(now=200.0)][:2] == ["Chat 129", "Chat 128"]
+    assert len(store.list(now=200.0)) == 50 and len(store.list(now=200.0, limit=100)) == 100
+    assert [t["id"] for t in store.list(now=200.0, query=" über IMPF ")] == ["t0"]  # the oldest
+    assert store.list(now=200.0, query="100%") == []  # no wildcards

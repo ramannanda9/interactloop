@@ -103,8 +103,9 @@ def create_app(convo: Conversation, llm_label: str | None = None, clock=time.tim
         return _file_page(rel, lines)
 
     @app.get("/api/threads")
-    async def threads() -> list[dict]:
-        return convo.store.list(clock())
+    async def threads(q: str = "", limit: int = 50) -> list[dict]:
+        """The latest `limit`; with `q`, of every conversation whose title contains it."""
+        return convo.store.list(clock(), max(1, limit), q[:200])
 
     @app.get("/api/threads/{thread_id}")
     async def thread(thread_id: str) -> dict:

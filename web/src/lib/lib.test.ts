@@ -3,7 +3,7 @@ import { changedLines } from "./diff";
 import { niceTicks, tickFormat, withUnit } from "./format";
 import { parseFormula } from "./formula";
 import { explored, get, itemsToOpen, turnOf } from "./paths";
-import { matchThreads } from "./search";
+import { mergeFound } from "./search";
 
 describe("formula", () => {
   // Expected values computed with interactloop.views.evaluate (Python precedence).
@@ -88,47 +88,27 @@ describe("itemsToOpen", () => {
   });
 });
 
-describe("matchThreads", () => {
-  const t = (id: string, title: string) => ({ id, title, updated: 0 });
-  const threads = [
-    t("a", "Mortgage math"),
-    t("b", "Saving for a house"),
-    t("c", "Vaccines"),
-  ];
-  const f = (id: string, concept: string, thread: string) => ({
+describe("mergeFound", () => {
+  const titled = [{ id: "a", title: "Mortgage math", updated: 9 }];
+  const f = (id: string, concept: string, thread: string, title = "") => ({
     id,
     concept,
     thread,
-    title: "",
+    title,
     path: "/turns/0",
-    last: 0,
-  });
-
-  it("lists every conversation when not searching", () => {
-    expect(matchThreads(threads, "  ", []).map((m) => m.thread.id)).toEqual([
-      "a",
-      "b",
-      "c",
-    ]);
+    last: 5,
   });
 
   it("puts title matches first, then conversations found through an idea", () => {
-    const found = [
-      f("i1", "compound interest", "b"),
+    const got = mergeFound(titled, [
+      f("i1", "compound interest", "b", "Saving for a house"),
       f("i1", "compound interest", "a"),
       f("i2", "amortization", "a"),
-    ];
-    const got = matchThreads(threads, "mortgage", found);
-    expect(got.map((m) => [m.thread.id, m.via.map((v) => v.concept)])).toEqual([
-      ["a", ["compound interest", "amortization"]],
-      ["b", ["compound interest"]],
+      f("i2", "amortization", "a"),
     ]);
-  });
-
-  it("drops ideas from conversations that aren't listed, and repeats of one idea", () => {
-    const found = [f("i1", "x", "gone"), f("i2", "y", "c"), f("i2", "y", "c")];
-    expect(matchThreads(threads, "zzz", found)).toEqual([
-      { thread: threads[2], via: [found[1]] },
+    expect(got.map((m) => [m.thread.title, m.via.map((v) => v.concept)])).toEqual([
+      ["Mortgage math", ["compound interest", "amortization"]],
+      ["Saving for a house", ["compound interest"]],
     ]);
   });
 });
