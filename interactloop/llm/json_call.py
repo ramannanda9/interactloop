@@ -18,6 +18,11 @@ class LLMOutputError(ValueError):
     """The model's output could not be parsed or failed validation."""
 
 
+# Room for a one-word verdict. The model's thinking counts toward the limit and can't be
+# turned off on current models: at 50, a hard pair came back with no text at all.
+JUDGE_TOKENS = 2000
+
+
 @dataclass
 class UsageMeter:
     calls: int = 0

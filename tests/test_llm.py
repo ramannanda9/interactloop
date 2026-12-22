@@ -18,6 +18,7 @@ from interactloop.llm import (
     UsageMeter,
 )
 from interactloop.llm.json_call import parse_json_text
+from interactloop.memory import LLMJudge
 
 
 class ScriptedLLM:
@@ -159,6 +160,13 @@ class TestJudge:
         first = r.resolve("Inflation")
         second = asyncio.run(r.aresolve("Price level rise"))
         assert second.via == "judge" and second.concept_id == first.concept_id
+
+    @pytest.mark.parametrize("judge", [HarnessJudge, LLMJudge])
+    def test_a_verdict_leaves_room_for_thinking(self, judge) -> None:
+        """Thinking counts toward max_tokens: at 50, pairs that match came back empty."""
+        llm = ScriptedLLM('{"same": true}')
+        assert asyncio.run(judge(llm).same("Backprop", "a", "Reverse-mode autodiff", "b"))
+        assert llm.calls[0]["kwargs"]["max_tokens"] >= 1000
 
 
 class TestSources:

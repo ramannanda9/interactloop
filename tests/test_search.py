@@ -519,13 +519,13 @@ def test_the_search_model_is_any_provider_or_the_answers_own() -> None:
         built.append((provider, model))
         return f"{provider}/{model}", f"{provider}:{model}"
 
-    assert search_model("auto", "claude-code:claude-sonnet-5-5", fake_build) == (
+    assert search_model("auto", "claude-code:claude-sonnet-5-6", fake_build) == (
         "claude-code/claude-haiku-5-5",
         "claude-code:claude-haiku-5-5",
     )
     assert search_model("auto", "openai:gpt-6.1-sol", fake_build) is None  # no guess: same model
     assert search_model("auto", "anthropic:claude-haiku-5-5", fake_build) is None  # already small
-    assert search_model("same", "anthropic:claude-sonnet-5-5", fake_build) is None
+    assert search_model("same", "anthropic:claude-sonnet-5-6", fake_build) is None
     assert search_model("mini-1", "openai:gpt-6.1-sol", fake_build) == (
         "openai/mini-1",
         "openai:mini-1",

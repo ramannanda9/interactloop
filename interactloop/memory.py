@@ -503,7 +503,7 @@ class LLMJudge:
         self._llm, self._meter = llm, meter
 
     async def same(self, a_name: str, a_summary: str, b_name: str, b_summary: str) -> bool:
-        from interactloop.llm.json_call import complete_json
+        from interactloop.llm.json_call import JUDGE_TOKENS, complete_json
         from interactloop.llm.prompts import JUDGE_SYSTEM
 
         user = json.dumps(
@@ -517,7 +517,7 @@ class LLMJudge:
                 source="interactloop.memory.judge",
                 validate=lambda d: d,
                 meter=self._meter,
-                max_tokens=50,
+                max_tokens=JUDGE_TOKENS,
             )
         except Exception as exc:  # noqa: BLE001 — a failed judge means "different"
             log.info("concept judge failed: %r", exc)
