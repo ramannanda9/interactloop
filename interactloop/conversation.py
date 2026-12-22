@@ -81,6 +81,8 @@ class ThreadStore:
 
     def __init__(self, path: str | Path) -> None:
         self._db = sqlite3.connect(str(path), check_same_thread=False)
+        # Any case, any script: SQLite's own lower() only knows ASCII.
+        self._db.create_function("fold", 1, str.casefold, deterministic=True)
         self._db.execute(
             "CREATE TABLE IF NOT EXISTS threads ("
             " id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, updated REAL NOT NULL)"
@@ -109,13 +111,14 @@ class ThreadStore:
         )
         self._db.commit()
 
-    def list(self, now: float, limit: int | None = None) -> list[dict[str, Any]]:
-        """Conversations, newest first: all of them unless `limit`, so none is out of reach."""
+    def list(self, now: float, limit: int = 50, query: str = "") -> list[dict[str, Any]]:
+        """The latest conversations; with `query`, of all those whose title contains it."""
         self._purge(now)
         rows = self._db.execute(
-            "SELECT id, title, updated FROM threads WHERE deleted IS NULL"
+            "SELECT id, title, updated FROM threads"
+            " WHERE deleted IS NULL AND instr(fold(title), fold(?))"
             " ORDER BY updated DESC LIMIT ?",
-            (-1 if limit is None else limit,),
+            (query.strip(), limit),
         ).fetchall()
         return [{"id": i, "title": t, "updated": u} for i, t, u in rows]
 

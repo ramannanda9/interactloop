@@ -15,6 +15,7 @@ export interface ThreadInfo {
 
 const UNDO_MS = 8000; // the server keeps a deleted thread restorable for 60s
 
+export const THREADS_PAGE = 50; // conversations listed at first, and added as the list is scrolled
 const uid = () => (crypto.randomUUID?.() ?? String(Math.random()).slice(2)).replace(/-/g, "").slice(0, 16);
 
 export interface Loop {
@@ -46,9 +47,11 @@ export interface Loop {
   openThread(id: string): void;
   newThread(): void;
 
+  /** The latest conversations; `moreThreads` lists older ones too (null: that's all). */
   threads: ThreadInfo[];
+  moreThreads: (() => void) | null;
   renameThread(id: string, title: string): void;
-  deleteThread(id: string): void;
+  deleteThread(thread: ThreadInfo): void;
   /** The thread just deleted, while it can still be restored. */
   deleted: ThreadInfo | null;
   undoDelete(): void;
@@ -137,21 +140,27 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
   const runs = useRef(0); // a thread load that lands after a run started must not undo it
   const undoTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
 
+  const [threadLimit, setThreadLimit] = useState(THREADS_PAGE);
+  const listing = useRef<AbortController>(undefined);
   const refreshThreads = useCallback(() => {
-    fetch("/api/threads")
+    listing.current?.abort(); // only the latest list counts
+    listing.current = new AbortController();
+    fetch(`/api/threads?limit=${threadLimit}`, { signal: listing.current.signal })
       .then((r) => r.json())
       .then(setThreads)
       .catch(() => {});
-  }, []);
+  }, [threadLimit]);
   // A finished run can add a thread or change its title and order, and adds to usage.
   useEffect(() => {
+    if (!busy) refreshThreads();
+  }, [busy, threadId, refreshThreads]);
+  useEffect(() => {
     if (busy) return;
-    refreshThreads();
     fetch("/api/usage")
       .then((r) => r.json())
       .then((u) => setUsage("calls" in u ? u : null))
       .catch(() => {});
-  }, [busy, threadId, refreshThreads]);
+  }, [busy, threadId]);
 
   const agent = useMemo(() => new HttpAgent({ url: "/api/agent", threadId }), [threadId]);
 
@@ -273,6 +282,7 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
     newThread: () => loop.openThread(uid()),
 
     threads,
+    moreThreads: threads.length >= threadLimit ? () => setThreadLimit(threadLimit + THREADS_PAGE) : null,
     renameThread: (id, title) => {
       if (!title.trim()) return;
       setThreads((ts) => ts.map((t) => (t.id === id ? { ...t, title: title.trim() } : t)));
@@ -284,9 +294,9 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
         .catch((e) => setError(String(e)))
         .finally(refreshThreads);
     },
-    deleteThread: (id) => {
-      const t = threads.find((x) => x.id === id);
-      if (!t || (busy && id === threadId)) return;
+    deleteThread: (t) => {
+      const id = t.id;
+      if (busy && id === threadId) return;
       setThreads((ts) => ts.filter((x) => x.id !== id));
       const wasOpen = id === threadId;
       if (wasOpen) loop.newThread();
@@ -297,7 +307,8 @@ export function LoopProvider({ children }: { children: React.ReactNode }) {
           setDeleted({ ...t, wasOpen });
           undoTimer.current = setTimeout(() => setDeleted(null), UNDO_MS);
         })
-        .catch((e) => (setError(String(e)), refreshThreads()));
+        .catch((e) => setError(String(e)))
+        .finally(refreshThreads); // the next one takes its place
     },
     deleted,
     undoDelete: () => {
